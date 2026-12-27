@@ -4,7 +4,7 @@ Personal Android ARM64 prototype. Build with JDK 17 and Android SDK 35.
 
     ./gradlew testDebugUnitTest assembleDebug
 
-The integration test uses Homebrew FFmpeg on Apple Silicon. It generates a short MKV and serves it locally. No account or external video is required.
+The integration test uses FFmpeg on the system PATH. It generates a short MKV and serves it locally. No account or external video is required.
 
 ## Device test
 
@@ -28,3 +28,11 @@ Caption settings use Android defaults with optional size, colour, background and
 ## Local validation
 
 Use an ARM64 emulator with Google Play services and run the Android instrumented tests with connectedDebugAndroidTest. The two generated fixtures contain synthetic colour frames and a sine tone. Neither the sender tests nor the emulator verify rendering on Chromecast.
+
+## Signed releases
+
+Every push to main and each manual run of Android APK on main builds a signed ARM64 APK after the desktop tests and Android lint pass. Download the APK and SHA-256 checksum from [GitHub Releases](https://github.com/jacobwisniewski/stremcast/releases/latest). The emulator tests run locally, outside the release workflow.
+
+The release number is 0.2.N, where N is the GitHub Actions run number. The Android version code is N + 3. Use a new workflow dispatch for a new release. Keep the workflow and signing identity stable so Android can install updates. Signing uses the STREMCAST_KEYSTORE and STREMCAST_PASSWORD repository secrets. Never commit the key or password.
+
+If you installed the development APK, uninstall it once before installing the first signed release. This removes local playback history and preferences. Later signed releases install over the existing release.
