@@ -429,8 +429,6 @@ class Main:AppCompatActivity(){
         val remote=client
         val host=session?.castDevice?.ipAddress
         if(remote==null||host==null){status.text="Select your Chromecast first.";return}
-        val address=runCatching{DatagramSocket().use{it.connect(host,8009);it.localAddress.hostAddress}}.getOrNull()
-        if(address==null){status.text="Check your Wi-Fi connection.";return}
         cleanup()
         position=at
         offset=at
@@ -439,7 +437,23 @@ class Main:AppCompatActivity(){
         lost=false
         val relay=Server(dir,sub!=null,delayMs)
         server=relay
-        relay.start()
+        status.text="Connecting to Chromecast…"
+        openRelay(host,relay){ result->
+            if(server!==relay || isFinishing || isDestroyed || session?.castDevice?.deviceId!=target || client!==remote){
+                if(server===relay)cleanup()
+                thread {relay.stop()}
+                return@openRelay
+            }
+            val address=result.getOrElse{
+                status.text="Cannot start the TV connection (${it.javaClass.simpleName}). Tap Play to retry."
+                cleanup()
+                return@openRelay
+            }
+            stream(relay,address,remote,at,attempt)
+        }
+    }
+    private fun stream(relay:Server,address:String,remote:com.google.android.gms.cast.framework.media.RemoteMediaClient,at:Long,attempt:Int){
+        val dir=relay.dir
         startForegroundService(Intent(this,Relay::class.java))
         status.text=if(attempt==0)"Preparing video…" else "Retrying video conversion ($attempt/$MAX_RETRIES)…"
         job=FFmpegKit.executeWithArgumentsAsync(command(url,dir,sub,sound,convert,at)){ result->
@@ -493,5 +507,23 @@ class Main:AppCompatActivity(){
         source.stop()
         cleanup()
         super.onDestroy()
+    }
+}
+
+// Android forbids even a UDP route lookup on the main thread.
+internal fun openRelay(host:InetAddress,relay:Server,done:(Result<String>)->Unit){
+    val main=Handler(Looper.getMainLooper())
+    thread(name="Cast route"){
+        val result=runCatching {
+            val local=DatagramSocket().use{socket->
+                socket.connect(host,8009)
+                socket.localAddress
+            }
+            if(local.isAnyLocalAddress || local.isLoopbackAddress)throw NoRouteToHostException()
+            val address=local.hostAddress ?: throw NoRouteToHostException()
+            relay.start()
+            address
+        }
+        main.post{done(result)}
     }
 }

@@ -7,6 +7,26 @@ import java.io.File
 import java.net.URL
 
 class NativeTest {
+    @Test fun castRouteFromUi(){
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val host=java.net.InetAddress.getByName("10.0.2.2")
+        val relay=Server(inst.targetContext.cacheDir,true)
+        val latch=java.util.concurrent.CountDownLatch(1)
+        var result:Result<String>?=null
+        try {
+            inst.runOnMainSync {
+                val previous=android.os.StrictMode.getThreadPolicy()
+                try {
+                    android.os.StrictMode.setThreadPolicy(android.os.StrictMode.ThreadPolicy.Builder().detectNetwork().penaltyDeathOnNetwork().build())
+                    openRelay(host,relay){ result=it;latch.countDown() }
+                } finally {android.os.StrictMode.setThreadPolicy(previous)}
+            }
+            check(latch.await(10,java.util.concurrent.TimeUnit.SECONDS))
+            val address=requireNotNull(result).getOrThrow()
+            val playlist=URL("http://$address:${relay.listeningPort}${relay.path}master.m3u8").readText()
+            check(playlist.contains("stream_vtt.m3u8") && playlist.contains("stream.m3u8"))
+        } finally {relay.stop()}
+    }
     @Test fun externalPlayer(){
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         for(scheme in listOf("https","http","content","file")){
