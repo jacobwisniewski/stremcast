@@ -10,8 +10,8 @@ The integration test uses FFmpeg on the system PATH. It generates a short MKV an
 
 1. Connect the Pixel and Chromecast to the same Wi-Fi network. Install the debug APK.
 2. In Stremio, open a 1080p H.264 video with embedded English text subtitles in an external player. Select Stremcast.
-3. Select the TV with the Cast icon. Tap Cast to selected TV.
-4. Check the first spoken line against the captions. Change CC to Off and back. Each change restarts the stream at the estimated position.
+3. Select the TV with the Cast icon. Tap Play. Drag the timeline to preview a new position. Release to seek on the TV.
+4. Check the first spoken line against the captions. Open Captions. Select Off and then select the English track again. Each change restarts the stream at the estimated position.
 5. Pause, lock the phone, resume and seek. Stop with Stop and return. Check the position in Stremio.
 6. Repeat with a 4K HEVC file. Check for stalls, heat and colour errors.
 

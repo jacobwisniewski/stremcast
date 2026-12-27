@@ -84,3 +84,9 @@ fun linkAction(connected:Boolean,sameTv:Boolean,ours:Boolean,lost:Boolean,busy:B
     lost -> LinkAction.RELOAD
     else -> LinkAction.WAIT
 }
+
+fun clockText(ms:Long):String {
+    val s=ms.coerceAtLeast(0)/1000
+    return if(s>=3600)"%d:%02d:%02d".format(s/3600,s/60%60,s%60)
+        else "%d:%02d".format(s/60,s%60)
+}

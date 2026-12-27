@@ -1,6 +1,18 @@
 package local.cuecast
 
 import android.app.*
+import android.view.Gravity
+import android.view.View
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.ui.*
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.floatingactionbutton.FloatingActionButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.*
 import android.os.*
 import android.widget.*
@@ -40,6 +52,7 @@ class Relay:Service(){
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int)=START_NOT_STICKY
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class Main:AppCompatActivity(){
     private lateinit var status:TextView
     private lateinit var panel:LinearLayout
@@ -74,7 +87,7 @@ class Main:AppCompatActivity(){
                             paused=remote.isPaused
                             if(remote.isPlaying || paused){
                                 save()
-                                status.text=(if(paused)"Paused" else "Playing")+" • ${position/60000}m ${position/1000%60}s"
+                                status.text=(if(paused)"Paused" else "Playing")+" on "+session?.castDevice?.friendlyName
                             }
                             when(remote.mediaStatus?.idleReason){
                                 MediaStatus.IDLE_REASON_FINISHED -> {
@@ -115,7 +128,7 @@ class Main:AppCompatActivity(){
     }
     private fun settings(){
         val items=arrayOf("Size","Text colour","Background","Outline","Delay (${delayMs} ms)","Use Android defaults")
-        AlertDialog.Builder(this).setTitle("Captions").setItems(items){_,i->
+        MaterialAlertDialogBuilder(this).setTitle("Captions").setItems(items){_,i->
             val options=when(i){
                 0->arrayOf("Small","Normal","Large","Extra large")
                 1->arrayOf("White","Yellow","Cyan")
@@ -130,7 +143,7 @@ class Main:AppCompatActivity(){
                 }
             }
             val selected=if(i==4)delayMs/250+20 else -1
-            AlertDialog.Builder(this).setTitle(items[i]).setSingleChoiceItems(options,selected){d,j->
+            MaterialAlertDialogBuilder(this).setTitle(items[i]).setSingleChoiceItems(options,selected){d,j->
                 val edit=prefs.edit()
                 when(i){
                     0->edit.putInt("size",j)
@@ -149,29 +162,163 @@ class Main:AppCompatActivity(){
     private val url get()=source.link
     private val session get()=CastContext.getSharedInstance(this).sessionManager.currentCastSession
     private val client get()=session?.remoteMediaClient
-    private fun button(title:String,action:()->Unit):Button {
-        val b=Button(this)
-        b.text=title
-        b.isAllCaps=false
-        b.setOnClickListener{ action() }
-        panel.addView(b)
-        return b
+    private val accent=0xffc9b5ff.toInt()
+    private val muted=0xffc9c5d1.toInt()
+    private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
+    private fun row()=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+    private fun label(value:String,size:Int=14)=TextView(this).apply {
+        text=value;textSize=size.toFloat();setTextColor(muted)
     }
+    private fun LinearLayout.flex(v:View,h:Int=-2)=addView(v,LinearLayout.LayoutParams(0,h,1f))
+    private fun button(title:String,action:()->Unit)=MaterialButton(this, null,com.google.android.material.R.attr.materialButtonOutlinedStyle).apply{
+        text=title;isAllCaps=false;setTextColor(accent);setOnClickListener{action()}
+    }
+    private var preview:ExoPlayer?=null
+    private var dragging=false
+    private var visible=false
+    private lateinit var timeline:DefaultTimeBar
+    private lateinit var elapsed:TextView
+    private lateinit var remaining:TextView
+    private lateinit var toggle:FloatingActionButton
+    private lateinit var choices:LinearLayout
+    private fun display(at:Long){
+        elapsed.text=clockText(at)
+        remaining.text=if(durationMs>0)"−"+clockText((durationMs-at).coerceAtLeast(0)+999) else "Live"
+        timeline.setPosition(at)
+    }
+    private fun seek(at:Long){
+        val next=at.coerceIn(0L,(durationMs-250).coerceAtLeast(0))
+        position=next
+        display(next)
+        preview?.seekTo(next)
+        if(server!=null)play(next)
+    }
+    private val tick=object:Runnable{
+        override fun run(){
+            if(!visible || !::timeline.isInitialized)return
+            if(!dragging){
+                val at=current()
+                display(at)
+                val playing=ready && !lost && ownsMedia() && client?.isPlaying==true
+                preview?.let{
+                    if(kotlin.math.abs(it.currentPosition-at)>1200)it.seekTo(at)
+                    it.playWhenReady=playing
+                }
+                val action=if(playing)"Pause" else "Play"
+                if(toggle.contentDescription!=action){
+                    toggle.contentDescription=action
+                    toggle.setImageResource(if(playing)android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+                }
+            }
+            handler.postDelayed(this,400)
+        }
+    }
+    override fun onStart(){super.onStart();visible=true;handler.post(tick)}
+    override fun onStop(){visible=false;handler.removeCallbacks(tick);preview?.pause();super.onStop()}
+    private fun controls(title:String?,format:String){
+        val screen=PlayerView(this).apply{
+            useController=false
+            setKeepContentOnPlayerReset(true)
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
+        panel.addView(screen,-1,dp(196))
+        val caption=label(title?:"Stremio",22).apply {
+            setTextColor(-1);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+            setPadding(0,dp(18),0,dp(4))
+        }
+        panel.addView(caption)
+        panel.addView(label(format))
+        panel.addView(status)
+        status.text="Select a TV to cast"
+        timeline=DefaultTimeBar(this).apply{
+            setPlayedColor(accent);setScrubberColor(accent);setUnplayedColor(0xff504c59.toInt())
+            setDuration(durationMs);isEnabled=durationMs>0
+            setKeyTimeIncrement(10000)
+            addListener(object:TimeBar.OnScrubListener{
+                override fun onScrubStart(bar:TimeBar,at:Long){
+                    dragging=true
+                    preview?.pause()
+                    preview?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    onScrubMove(bar,at)
+                }
+                override fun onScrubMove(bar:TimeBar,at:Long){
+                    display(at)
+                    preview?.seekTo(at)
+                }
+                override fun onScrubStop(bar:TimeBar,at:Long,canceled:Boolean){
+                    preview?.setSeekParameters(SeekParameters.EXACT)
+                    if(!canceled)seek(at) else preview?.seekTo(current())
+                    dragging=false
+                }
+            })
+        }
+        panel.addView(timeline,-1,dp(48))
+        elapsed=label("");remaining=label("")
+        panel.addView(row().apply{flex(elapsed);addView(remaining)})
+        display(position)
+        toggle=FloatingActionButton(this).apply{
+            backgroundTintList=android.content.res.ColorStateList.valueOf(accent)
+            imageTintList=android.content.res.ColorStateList.valueOf(0xff2b1748.toInt())
+            customSize=dp(70)
+            setOnClickListener {
+                if(ready && ownsMedia())client?.let {
+                    paused=it.isPlaying
+                    if(paused){save();it.pause()}else it.play()
+                } else if(session?.isConnected==true) {paused=false;play(position)}
+                else route.performClick()
+            }
+        }
+        panel.addView(row().apply{
+            setPadding(0,dp(16),0,dp(22))
+            fun skip(text:String,seconds:Int)=button(text){seek(current()+seconds*1000L)}.apply{
+                strokeWidth=0;textSize=18f;isEnabled=durationMs>0
+                contentDescription=if(seconds<0)"Back 10 seconds" else "Forward 30 seconds"
+            }
+            flex(skip("−10 s",-10))
+            addView(toggle)
+            flex(skip("+30 s",30))
+        })
+        choices=row()
+        panel.addView(choices)
+        panel.addView(button("Stop and return"){finish()}.apply{strokeWidth=0;setTextColor(muted)})
+        preview=ExoPlayer.Builder(this).build().also{ player->
+            player.volume=0f
+            player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build()
+            player.addListener(object:Player.Listener{
+                override fun onPlayerError(error:PlaybackException){screen.setCustomErrorMessage("Preview unavailable")}
+            })
+            screen.player=player
+            player.setMediaItem(MediaItem.fromUri(url),position)
+            player.prepare()
+        }
+        handler.removeCallbacks(tick)
+        handler.post(tick)
+    }
+    private lateinit var route:MediaRouteButton
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        panel=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(54,100,54,100)}
-        setContentView(ScrollView(this).apply{addView(panel)})
-        panel.addView(TextView(this).apply{text="Stremcast";textSize=32f})
-        status=TextView(this).apply{textSize=17f;setPadding(0,36,0,36)}
+        panel=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(12))}
+        setContentView(ScrollView(this).apply{
+            setOnApplyWindowInsetsListener{v,w->
+                v.setPadding(w.systemWindowInsetLeft,w.systemWindowInsetTop,w.systemWindowInsetRight,w.systemWindowInsetBottom);w
+            }
+            addView(panel)
+        })
+        route=MediaRouteButton(this)
+        panel.addView(row().apply{
+            flex(label("Stremcast",20).apply{setTextColor(-1);setTypeface(typeface,android.graphics.Typeface.BOLD)})
+            addView(route,dp(48),dp(56))
+        })
+        status=label("").apply{setTextColor(accent);setPadding(0,dp(8),0,0)}
         panel.addView(status)
         if(intent.data?.scheme !in listOf("https","http")){
             status.text="In Stremio, open a video with an external player and select Stremcast."
             return
         }
         source.start()
-        val route=MediaRouteButton(this)
         CastButtonFactory.setUpMediaRouteButton(this,route)
-        panel.addView(route)
         status.text="Reading tracks… Select your TV above."
         thread {
             val info=runCatching{FFprobeKit.getMediaInformation(url).mediaInformation}.getOrNull()
@@ -188,34 +335,36 @@ class Main:AppCompatActivity(){
                 convert=video.codec!="h264" || (video.height?:0)>1080 || (video.width?:0)>1920
                 val tracks=streams.filter{it.type=="subtitle" && it.codec in listOf("subrip","ass","ssa","webvtt","mov_text","text")}
                 sub=if(prefs.getBoolean("off",false))null else (tracks.firstOrNull{it.tags?.optString("language")=="eng"}?:tracks.firstOrNull())?.index?.toInt()
-                status.text="${video.codec} • ${video.height}p • ${tracks.size} text tracks"+if(convert)" • Convert to H.264" else ""
-                button(if(position>0)"Resume at ${position/60000}m ${position/1000%60}s" else "Cast to selected TV"){play(position)}
-                if(position>0)button("Start from beginning"){play(0)}
-                picker("CC",tracks,true)
-                button("Caption appearance and delay"){settings()}
+                panel.removeView(status)
+                controls(title,"${video.height}p   •   ${video.codec.uppercase()}   •   Muted preview")
+                picker("Captions",tracks,true)
                 picker("Audio",streams.filter{it.type=="audio"},false)
-                button("Pause / Resume"){
-                    if(ready && ownsMedia())client?.let { paused=it.isPlaying; if(paused){save();it.pause()}else it.play() }
-                }
-                button("Back 10 seconds"){play((current()-10000).coerceAtLeast(0))}
-                button("Forward 30 seconds"){play(current()+30000)}
-                button("Stop and return"){finish()}
             }
         }
     }
     private fun picker(title:String,tracks:List<StreamInformation>,cc:Boolean){
         val ids=listOf<Int?>(null)+tracks.map{it.index.toInt()}
         val labels=listOf(if(cc)"Off" else "Default")+tracks.map{
-            listOf("#${it.index}",it.tags?.optString("language"),it.tags?.optString("title")).filterNot{v->v.isNullOrBlank()}.joinToString(" ")
+            val code=it.tags?.optString("language").orEmpty()
+            val language=if(code.isBlank() || code=="und")"Track ${it.index}" else java.util.Locale(code).displayLanguage
+            val name=it.tags?.optString("title").orEmpty()
+            if(name.isBlank() || name.equals(language,true))language else "$language · $name"
         }
-        val selected=ids.indexOf(if(cc)sub else sound)
-        val b=button("$title   ·   ${labels[selected]}"){}
+        val b=button(title){}
+        choices.flex(b)
+        if(cc)choices.addView(View(this),dp(12),1)
         b.setOnClickListener {
-            AlertDialog.Builder(this).setTitle(title).setItems(labels.toTypedArray()){_,i->
-                if(cc){sub=ids[i];prefs.edit().putBoolean("off",sub==null).apply()} else sound=ids[i]
-                b.text="$title   ·   ${labels[i]}"
-                if(server!=null)play(current())
-            }.show()
+            val selected=ids.indexOf(if(cc)sub else sound)
+            val dialog=MaterialAlertDialogBuilder(this).setTitle(title)
+                .setSingleChoiceItems(labels.toTypedArray(),selected){d,i->
+                    d.dismiss()
+                    if(i!=selected){
+                        if(cc){sub=ids[i];prefs.edit().putBoolean("off",sub==null).apply()} else sound=ids[i]
+                        if(server!=null)play(current())
+                    }
+                }
+            if(cc)dialog.setNeutralButton("Appearance and timing"){_,_->settings()}
+            dialog.show()
         }
     }
     private fun ownsMedia()=server?.let { client?.mediaInfo?.contentId?.contains(it.path) }==true
@@ -235,6 +384,7 @@ class Main:AppCompatActivity(){
         stopService(Intent(this,Relay::class.java))
     }
     private fun play(at:Long,attempt:Int=0){
+        if(ready && ownsMedia())client?.pause()
         val remote=client
         val host=session?.castDevice?.ipAddress
         if(remote==null||host==null){status.text="Select your Chromecast first.";return}
@@ -298,6 +448,7 @@ class Main:AppCompatActivity(){
     }
     override fun onDestroy(){
         handler.removeCallbacksAndMessages(null)
+        preview?.release()
         source.stop()
         cleanup()
         super.onDestroy()

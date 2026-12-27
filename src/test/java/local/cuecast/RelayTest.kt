@@ -84,3 +84,12 @@ class ConnectionTest {
         assertEquals(LinkAction.LEAVE,linkAction(true,false,false,true,false))
     }
 }
+
+class TimeDisplayTest {
+    @Test fun movieTimes(){
+        assertEquals("0:00",clockText(-1))
+        assertEquals("0:59",clockText(59999))
+        assertEquals("1:00:00",clockText(3600000))
+        assertEquals("2:03:15",clockText(7395000))
+    }
+}
