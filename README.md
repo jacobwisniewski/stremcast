@@ -42,3 +42,5 @@ If you installed the development APK, uninstall it once before installing the fi
 Open Captions to switch between embedded tracks. SDH includes dialogue and sound descriptions. Forced tracks usually cover selected dialogue or signs. The menu shows the file's metadata. Duplicate labels include a track number. Image subtitles such as PGS are unavailable. The language and role preference carry over to other videos. Appearance and timing are inside Captions.
 
 The muted phone preview reads the source separately while the player is visible. This can increase bandwidth and battery use. The TV receives the selected text track. Dragging the timeline previews nearby keyframes. Releasing it starts the TV stream from the requested time.
+
+Choose Audio to switch languages, original audio, dubs or commentary when present. Labels depend on the stream metadata. The app converts the selected track to stereo AAC for the TV. Changing a track restarts the relay at the current playback position. Use the two Media3 skip buttons to move forward or back by ten seconds.

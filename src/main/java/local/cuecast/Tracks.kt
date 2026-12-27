@@ -6,7 +6,7 @@ import java.util.Locale
 data class Track(
     val id:Int, val code:String, val name:String, val codec:String,
     val forced:Boolean=false, val sdh:Boolean=false, val default:Boolean=false,
-    val commentary:Boolean=false, val description:Boolean=false, val channels:String=""
+    val commentary:Boolean=false, val description:Boolean=false, val channels:String="", val original:Boolean=false, val dubbed:Boolean=false
 ){
     val supported get()=codec in setOf("subrip","ass","ssa","webvtt","mov_text","text")
     val language get()=Locale.forLanguageTag(code.replace('_','-'))
@@ -30,6 +30,8 @@ data class Track(
         val parts=mutableListOf(lang)
         if(name.isNotBlank() && !name.equals(lang,true))parts+=name
         if(role.isNotBlank() && !name.contains(role,true))parts+=role
+        if(!cc && original)parts+="Original"
+        if(!cc && dubbed)parts+="Dubbed"
         if(default && !name.contains("default",true))parts+="Default"
         if(!cc && channels.isNotBlank())parts+=channels
         parts+=format
@@ -45,7 +47,7 @@ fun StreamInformation.track():Track {
         flag("forced") || Regex("(?i)\\bforced\\b").containsMatchIn(title),
         flag("hearing_impaired") || Regex("(?i)\\b(SDH|CC|hearing impaired)\\b").containsMatchIn(title),
         flag("default"),flag("comment") || title.contains("commentary",true),
-        flag("visual_impaired"),channelLayout.orEmpty())
+        flag("visual_impaired"),channelLayout.orEmpty(),flag("original"),flag("dub"))
 }
 fun trackNames(tracks:List<Track>,cc:Boolean):List<String>{
     val labels=tracks.map{it.label(cc)}

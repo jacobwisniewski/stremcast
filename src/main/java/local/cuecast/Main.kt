@@ -207,7 +207,7 @@ class Main:AppCompatActivity(){
                 val action=if(playing)"Pause" else "Play"
                 if(toggle.contentDescription!=action){
                     toggle.contentDescription=action
-                    toggle.setImageResource(if(playing)android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+                    toggle.setImageResource(if(playing)androidx.media3.ui.R.drawable.exo_icon_pause else androidx.media3.ui.R.drawable.exo_icon_play)
                 }
             }
             handler.postDelayed(this,400)
@@ -223,6 +223,10 @@ class Main:AppCompatActivity(){
             setBackgroundColor(android.graphics.Color.BLACK)
         }
         panel.addView(screen,-1,dp(196))
+        screen.addOnLayoutChangeListener{v,left,_,right,_,_,_,_,_->
+            val height=(right-left)*9/16
+            if(height>0 && v.layoutParams.height!=height)v.layoutParams=v.layoutParams.apply{this.height=height}
+        }
         val caption=label(title?:"Stremio",22).apply {
             setTextColor(-1);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
             setPadding(0,dp(18),0,dp(4))
@@ -260,7 +264,8 @@ class Main:AppCompatActivity(){
         toggle=FloatingActionButton(this).apply{
             backgroundTintList=android.content.res.ColorStateList.valueOf(accent)
             imageTintList=android.content.res.ColorStateList.valueOf(0xff2b1748.toInt())
-            customSize=dp(70)
+            customSize=dp(72)
+            shapeAppearanceModel=shapeAppearanceModel.toBuilder().setAllCornerSizes(dp(36).toFloat()).build()
             setOnClickListener {
                 if(ready && ownsMedia())client?.let {
                     paused=it.isPlaying
@@ -271,13 +276,20 @@ class Main:AppCompatActivity(){
         }
         panel.addView(row().apply{
             setPadding(0,dp(16),0,dp(22))
-            fun skip(text:String,seconds:Int)=button(text){seek(current()+seconds*1000L)}.apply{
-                strokeWidth=0;textSize=18f;isEnabled=durationMs>0
-                contentDescription=if(seconds<0)"Back 10 seconds" else "Forward 30 seconds"
+            fun skip(forward:Boolean)=FrameLayout(this@Main).apply{
+                val layout=if(forward)androidx.media3.ui.R.layout.exo_player_control_ffwd_button
+                    else androidx.media3.ui.R.layout.exo_player_control_rewind_button
+                layoutInflater.inflate(layout,this,true)
+                val control=getChildAt(0) as Button
+                control.layoutParams=FrameLayout.LayoutParams(dp(56),dp(56),Gravity.CENTER)
+                control.text="10"
+                control.contentDescription=if(forward)"Forward 10 seconds" else "Back 10 seconds"
+                control.isEnabled=durationMs>0
+                control.setOnClickListener{seek(current()+if(forward)10000L else -10000L)}
             }
-            flex(skip("−10 s",-10))
+            flex(skip(false))
             addView(toggle)
-            flex(skip("+30 s",30))
+            flex(skip(true))
         })
         choices=row()
         panel.addView(choices)

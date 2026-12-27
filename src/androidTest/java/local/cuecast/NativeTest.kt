@@ -41,7 +41,9 @@ class NativeTest {
     @Test fun nativePlayback()=fixture(false)
     @Test fun uhdPlayback(){repeat(3){fixture(true)}}
     @Test fun multipleCaptions()=fixture(false,true)
-    private fun fixture(uhd:Boolean,multi:Boolean=false){
+    @Test fun audioCommentary()=fixture(false,true,7)
+    @Test fun audioOriginal()=fixture(false,true,1)
+    private fun fixture(uhd:Boolean,multi:Boolean=false,audio:Int=6){
         val inst=InstrumentationRegistry.getInstrumentation()
         val bytes=inst.context.assets.open(if(uhd)"uhd.mkv" else if(multi)"tracks.mkv" else "a.mkv").readBytes()
         val origin=object:NanoHTTPD("127.0.0.1",0){
@@ -57,6 +59,8 @@ class NativeTest {
             check(probe.mediaInformation?.streams?.any{it.codec==(if(uhd)"hevc" else "subrip")}==true){probe.output}
             val tracks=probe.mediaInformation!!.streams.filter{it.type=="subtitle"}.map{it.track()}
             if(multi){
+                val voices=probe.mediaInformation!!.streams.filter{it.type=="audio"}.map{it.track()}
+                check(voices.size==3 && voices[0].original && voices[1].code=="spa" && voices[2].commentary)
                 check(tracks.size==4 && tracks[0].default && tracks[1].sdh && tracks[2].forced)
                 check(chooseCaption(tracks,"eng","")==2)
                 check(chooseCaption(tracks,"eng","Forced")==4)
@@ -65,7 +69,7 @@ class NativeTest {
             val chosen=chooseCaption(tracks,"eng",if(multi)"SDH" else "")
             var attempts=0
             do {
-            val result=FFmpegKit.executeWithArguments(command(source.link,dir,chosen,1,uhd,0))
+            val result=FFmpegKit.executeWithArguments(command(source.link,dir,chosen,if(multi)audio else 1,uhd,0))
             check(ReturnCode.isSuccess(result.returnCode)){result.output}
             attempts++
             if(hasVideo(dir))break
@@ -82,6 +86,16 @@ class NativeTest {
             val out=report.mediaInformation!!.streams
             check(out.any{it.codec=="h264" && (!uhd || it.height==1080L)}){report.output.take(500)}
             check(out.any{it.codec=="aac"})
+            if(multi){
+                // Each language has a distinct tone. Count positive zero crossings in one second.
+                val pcm=File(dir,"voice.pcm")
+                val decoded=FFmpegKit.executeWithArguments(arrayOf("-i",segment.path,"-ss","0.5","-t","1","-vn","-ac","1","-ar","8000","-f","s16le",pcm.path))
+                check(ReturnCode.isSuccess(decoded.returnCode))
+                val samples=java.nio.ByteBuffer.wrap(pcm.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                val hz=(1 until samples.limit()).count{samples[it-1]<0 && samples[it]>=0}
+                val expected=mapOf(1 to 440,6 to 880,7 to 660).getValue(audio)
+                check(kotlin.math.abs(hz-expected)<8){"Track $audio expected $expected Hz, decoded $hz Hz"}
+            }
         } finally {server.stop();source.stop();origin.stop();dir.deleteRecursively()}
     }
 }
