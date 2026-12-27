@@ -333,33 +333,48 @@ class Main:AppCompatActivity(){
                 position=resumePoint((intent.extras?.get("position") as? Number)?.toLong()?:prefs.getLong(key,0),durationMs)
                 handler.post(monitor)
                 convert=video.codec!="h264" || (video.height?:0)>1080 || (video.width?:0)>1920
-                val tracks=streams.filter{it.type=="subtitle" && it.codec in listOf("subrip","ass","ssa","webvtt","mov_text","text")}
-                sub=if(prefs.getBoolean("off",false))null else (tracks.firstOrNull{it.tags?.optString("language")=="eng"}?:tracks.firstOrNull())?.index?.toInt()
+                val tracks=streams.filter{it.type=="subtitle"}.map{it.track()}
+                val captions=getSystemService(android.view.accessibility.CaptioningManager::class.java)
+                val preferred=runCatching{(captions.locale?:java.util.Locale.getDefault()).isO3Language}.getOrDefault("eng")
+                sub=if(prefs.getBoolean("off",false))null else chooseCaption(tracks,
+                    prefs.getString("language",preferred)?:preferred,prefs.getString("role","").orEmpty())
+                val audio=streams.filter{it.type=="audio"}.map{it.track()}
+                sound=(audio.firstOrNull{it.default}?:audio.firstOrNull())?.id
                 panel.removeView(status)
                 controls(title,"${video.height}p   •   ${video.codec.uppercase()}   •   Muted preview")
                 picker("Captions",tracks,true)
-                picker("Audio",streams.filter{it.type=="audio"},false)
+                picker("Audio",audio,false)
             }
         }
     }
-    private fun picker(title:String,tracks:List<StreamInformation>,cc:Boolean){
-        val ids=listOf<Int?>(null)+tracks.map{it.index.toInt()}
-        val labels=listOf(if(cc)"Off" else "Default")+tracks.map{
-            val code=it.tags?.optString("language").orEmpty()
-            val language=if(code.isBlank() || code=="und")"Track ${it.index}" else java.util.Locale(code).displayLanguage
-            val name=it.tags?.optString("title").orEmpty()
-            if(name.isBlank() || name.equals(language,true))language else "$language · $name"
+    private fun picker(title:String,tracks:List<Track>,cc:Boolean){
+        val ids=(if(cc)listOf<Int?>(null) else emptyList())+tracks.map{it.id}
+        val labels=(if(cc)listOf("Off") else emptyList())+trackNames(tracks,cc)
+        val adapter=object:ArrayAdapter<String>(this,android.R.layout.simple_list_item_single_choice,labels){
+            override fun areAllItemsEnabled()=false
+            override fun isEnabled(position:Int)=!cc || position==0 || tracks[position-1].supported
+            override fun getView(position:Int,view:View?,parent:android.view.ViewGroup):View =
+                super.getView(position,view,parent).apply{
+                    isEnabled=!cc || position==0 || tracks[position-1].supported
+                    alpha=if(isEnabled)1f else 0.52f
+                }
         }
         val b=button(title){}
+        b.isEnabled=cc || tracks.isNotEmpty()
         choices.flex(b)
         if(cc)choices.addView(View(this),dp(12),1)
         b.setOnClickListener {
             val selected=ids.indexOf(if(cc)sub else sound)
             val dialog=MaterialAlertDialogBuilder(this).setTitle(title)
-                .setSingleChoiceItems(labels.toTypedArray(),selected){d,i->
+                .setSingleChoiceItems(adapter,selected){d,i->
                     d.dismiss()
                     if(i!=selected){
-                        if(cc){sub=ids[i];prefs.edit().putBoolean("off",sub==null).apply()} else sound=ids[i]
+                        if(cc){
+                            sub=ids[i]
+                            val edit=prefs.edit().putBoolean("off",sub==null)
+                            tracks.getOrNull(i-1)?.let{edit.putString("language",it.iso).putString("role",it.role)}
+                            edit.apply()
+                        } else sound=ids[i]
                         if(server!=null)play(current())
                     }
                 }

@@ -40,9 +40,10 @@ class NativeTest {
     }
     @Test fun nativePlayback()=fixture(false)
     @Test fun uhdPlayback(){repeat(3){fixture(true)}}
-    private fun fixture(uhd:Boolean){
+    @Test fun multipleCaptions()=fixture(false,true)
+    private fun fixture(uhd:Boolean,multi:Boolean=false){
         val inst=InstrumentationRegistry.getInstrumentation()
-        val bytes=inst.context.assets.open(if(uhd)"uhd.mkv" else "a.mkv").readBytes()
+        val bytes=inst.context.assets.open(if(uhd)"uhd.mkv" else if(multi)"tracks.mkv" else "a.mkv").readBytes()
         val origin=object:NanoHTTPD("127.0.0.1",0){
             override fun serve(s:IHTTPSession)=newFixedLengthResponse(Response.Status.OK,"video/x-matroska",bytes.inputStream(),bytes.size.toLong())
         }
@@ -54,9 +55,17 @@ class NativeTest {
             source.start()
             val probe=FFprobeKit.getMediaInformation(source.link)
             check(probe.mediaInformation?.streams?.any{it.codec==(if(uhd)"hevc" else "subrip")}==true){probe.output}
+            val tracks=probe.mediaInformation!!.streams.filter{it.type=="subtitle"}.map{it.track()}
+            if(multi){
+                check(tracks.size==4 && tracks[0].default && tracks[1].sdh && tracks[2].forced)
+                check(chooseCaption(tracks,"eng","")==2)
+                check(chooseCaption(tracks,"eng","Forced")==4)
+                check(chooseCaption(tracks,"spa","")==5)
+            }
+            val chosen=chooseCaption(tracks,"eng",if(multi)"SDH" else "")
             var attempts=0
             do {
-            val result=FFmpegKit.executeWithArguments(command(source.link,dir,if(uhd)null else 2,1,uhd,0))
+            val result=FFmpegKit.executeWithArguments(command(source.link,dir,chosen,1,uhd,0))
             check(ReturnCode.isSuccess(result.returnCode)){result.output}
             attempts++
             if(hasVideo(dir))break
@@ -66,7 +75,7 @@ class NativeTest {
             android.util.Log.i("CueTest","Attempts: $attempts")
             server.start()
             val base="http://127.0.0.1:${server.listeningPort}${server.path}"
-            if(!uhd)check(URL(base+"stream0.vtt").readText().contains("Hello"))
+            if(!uhd)check(URL(base+"stream0.vtt").readText().contains(if(multi)"[Door opens]" else "Hello"))
             check(URL(base+"stream0.ts").readBytes().first().toInt()==71)
             val segment=File(dir,"stream0.ts")
             val report=FFprobeKit.getMediaInformation(segment.path)

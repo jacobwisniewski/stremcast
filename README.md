@@ -27,7 +27,7 @@ Caption settings use Android defaults with optional size, colour, background and
 
 ## Local validation
 
-Use an ARM64 emulator with Google Play services and run the Android instrumented tests with connectedDebugAndroidTest. The two generated fixtures contain synthetic colour frames and a sine tone. Neither the sender tests nor the emulator verify rendering on Chromecast.
+Use an ARM64 emulator with Google Play services and run the Android instrumented tests with connectedDebugAndroidTest. The three generated fixtures contain synthetic colour frames and a sine tone. Neither the sender tests nor the emulator verify rendering on Chromecast.
 
 ## Signed releases
 
@@ -36,3 +36,9 @@ Every push to main and each manual run of Android APK on main builds a signed AR
 The release number is 0.2.N, where N is the GitHub Actions run number. The Android version code is N + 3. Use a new workflow dispatch for a new release. Keep the workflow and signing identity stable so Android can install updates. Signing uses the STREMCAST_KEYSTORE and STREMCAST_PASSWORD repository secrets. Never commit the key or password.
 
 If you installed the development APK, uninstall it once before installing the first signed release. This removes local playback history and preferences. Later signed releases install over the existing release.
+
+## Tracks and preview
+
+Open Captions to switch between embedded tracks. SDH includes dialogue and sound descriptions. Forced tracks usually cover selected dialogue or signs. The menu shows the file's metadata. Duplicate labels include a track number. Image subtitles such as PGS are unavailable. The language and role preference carry over to other videos. Appearance and timing are inside Captions.
+
+The muted phone preview reads the source separately while the player is visible. This can increase bandwidth and battery use. The TV receives the selected text track. Dragging the timeline previews nearby keyframes. Releasing it starts the TV stream from the requested time.
