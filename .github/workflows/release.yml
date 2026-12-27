@@ -1,0 +1,50 @@
+name: Android APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: stremcast-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Prepare tools and version
+        run: |
+          echo "APK_CODE=$((GITHUB_RUN_NUMBER + 3))" >> "$GITHUB_ENV"
+          echo "APK_VERSION=0.2.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+      - name: Test and build
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
+      - name: Sign and verify
+        env:
+          KEY: ${{ secrets.STREMCAST_KEYSTORE }}
+          PASSWORD: ${{ secrets.STREMCAST_PASSWORD }}
+        run: |
+          set -eu
+          trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
+          printf '%s' "$KEY" | base64 -d > "$RUNNER_TEMP/release.p12"
+          apk="Stremcast-$APK_VERSION.apk"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$RUNNER_TEMP/release.p12" --ks-pass env:PASSWORD --out "$apk" build/outputs/apk/release/*-unsigned.apk
+          "$signer" verify --verbose --print-certs "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+      - name: Publish signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$APK_VERSION" --target "$GITHUB_SHA" --title "Stremcast $APK_VERSION" --generate-notes Stremcast-*.apk Stremcast-*.apk.sha256

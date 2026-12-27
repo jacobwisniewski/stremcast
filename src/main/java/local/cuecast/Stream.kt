@@ -1,0 +1,86 @@
+package local.cuecast
+
+import fi.iki.elonen.NanoHTTPD
+import java.io.File
+import java.util.UUID
+
+fun command(url:String, dir:File, sub:Int?, audio:Int?, convert:Boolean, start:Long):Array<String> {
+    val args=mutableListOf("-nostdin","-loglevel","error","-protocol_whitelist","http,https,tls,tcp","-ss", (start/1000.0).toString(),"-re","-i",url,"-map","0:v:0","-map",audio?.let{"0:$it"}?:"0:a:0?")
+    if(sub!=null) args+=listOf("-map","0:$sub","-c:s","webvtt")
+    if(convert) args+=listOf("-vf","scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p","-c:v","h264_mediacodec","-b:v","5M","-g","60","-r","30")
+    else args+=listOf("-c:v","copy")
+    args+=listOf("-c:a","aac","-ac","2","-f","hls","-hls_time","4","-hls_playlist_type","event","-hls_flags","temp_file",File(dir,"stream.m3u8").path)
+    return args.toTypedArray()
+}
+
+class Server(val dir:File,val captions:Boolean,val delayMs:Int=0):NanoHTTPD(0) {
+    val path="/"+UUID.randomUUID()+"/"
+    override fun serve(s:IHTTPSession):Response {
+        val name=s.uri.removePrefix(path)
+        if(!s.uri.startsWith(path)||!name.matches(Regex("master.m3u8|stream(_vtt)?\\.m3u8|stream[0-9]+\\.(ts|vtt)")))
+            return newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Missing")
+        val mime="application/vnd.apple.mpegurl"
+        val file=File(dir,name)
+        val response=when {
+            s.method==Method.OPTIONS -> newFixedLengthResponse("")
+            name=="master.m3u8" -> {
+                val track=if(captions) "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"Captions\",DEFAULT=YES,AUTOSELECT=YES,URI=\"stream_vtt.m3u8\"\n" else ""
+                val group=if(captions) ",SUBTITLES=\"cc\"" else ""
+                newFixedLengthResponse(Response.Status.OK,mime,"#EXTM3U\n${track}#EXT-X-STREAM-INF:BANDWIDTH=8000000$group\nstream.m3u8\n")
+            }
+            !file.isFile -> newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Missing")
+            name.endsWith(".vtt") -> newFixedLengthResponse(Response.Status.OK,"text/vtt",file.readText().replaceFirst("WEBVTT","WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:${captionClock(delayMs)}"))
+            else -> newFixedLengthResponse(Response.Status.OK,if(name.endsWith(".ts")) "video/mp2t" else mime,file.inputStream(),file.length())
+        }
+        response.addHeader("Access-Control-Allow-Origin","*")
+        response.addHeader("Access-Control-Allow-Headers","Range,Content-Type")
+        response.addHeader("Cache-Control","no-store")
+        return response
+    }
+}
+
+// Android handles TLS and certificate validation. Only the local decoder can read this URL.
+class Source(private val upstream:String):NanoHTTPD("127.0.0.1",0) {
+    private val key="/"+UUID.randomUUID()
+    val link get()="http://127.0.0.1:$listeningPort$key"
+    override fun serve(s:IHTTPSession):Response {
+        if(s.uri!=key)return newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Missing")
+        return try {
+            val c=java.net.URL(upstream).openConnection() as java.net.HttpURLConnection
+            c.connectTimeout=15000
+            c.readTimeout=30000
+            c.setRequestProperty("Accept-Encoding","identity")
+            s.headers["range"]?.let{c.setRequestProperty("Range",it)}
+            val code=c.responseCode
+            if(code!=200 && code!=206){
+                c.disconnect()
+                return newFixedLengthResponse(Response.Status.INTERNAL_ERROR,"text/plain","Source unavailable")
+            }
+            val status=if(code==206)Response.Status.PARTIAL_CONTENT else Response.Status.OK
+            val length=c.contentLengthLong
+            val body=c.inputStream
+            val r=if(length>=0)newFixedLengthResponse(status,c.contentType,body,length)
+                else newChunkedResponse(status,c.contentType,body)
+            for(h in listOf("Accept-Ranges","Content-Range")) c.getHeaderField(h)?.let{r.addHeader(h,it)}
+            r
+        }catch(e:java.io.IOException){newFixedLengthResponse(Response.Status.INTERNAL_ERROR,"text/plain","Read failed")}
+    }
+}
+
+// MPEG-TS starts at 1.4 seconds. The 90 kHz clock wraps at 33 bits.
+fun captionClock(delayMs:Int)=(126000L+90L*delayMs) and 0x1ffffffffL
+
+fun resumePoint(saved:Long,duration:Long):Long =
+    if(saved<0 || (duration>0 && saved>=duration-2000)) 0 else saved
+
+fun progressKey(identity:String)=java.util.UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
+
+enum class LinkAction { WAIT, TRACK, RELOAD, LEAVE }
+fun linkAction(connected:Boolean,sameTv:Boolean,ours:Boolean,lost:Boolean,busy:Boolean)=when {
+    !connected -> LinkAction.WAIT
+    !sameTv -> LinkAction.LEAVE
+    ours -> LinkAction.TRACK
+    busy -> LinkAction.LEAVE
+    lost -> LinkAction.RELOAD
+    else -> LinkAction.WAIT
+}
