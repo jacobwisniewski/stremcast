@@ -310,6 +310,8 @@ class Main:AppCompatActivity(){
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
+    private val updates by lazy { Updates(this){server!=null} }
+    override fun onResume(){super.onResume();updates.refresh()}
     private lateinit var route:MediaRouteButton
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
@@ -327,6 +329,7 @@ class Main:AppCompatActivity(){
         })
         status=label("").apply{setTextColor(accent);setPadding(0,dp(8),0,0)}
         panel.addView(status)
+        panel.addView(updates.start())
         if(intent.action==Intent.ACTION_SEND){
             val shared=intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
                 ?:intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.let { android.net.Uri.parse(it) }
@@ -421,6 +424,7 @@ class Main:AppCompatActivity(){
         job?.cancel()
         val old=server
         server=null
+        if(!isDestroyed)updates.refresh()
         thread { old?.stop();old?.dir?.deleteRecursively() }
         stopService(Intent(this,Relay::class.java))
     }
@@ -437,6 +441,7 @@ class Main:AppCompatActivity(){
         lost=false
         val relay=Server(dir,sub!=null,delayMs)
         server=relay
+        updates.refresh()
         status.text="Connecting to Chromecast…"
         openRelay(host,relay){ result->
             if(server!==relay || isFinishing || isDestroyed || session?.castDevice?.deviceId!=target || client!==remote){
@@ -502,6 +507,7 @@ class Main:AppCompatActivity(){
         super.finish()
     }
     override fun onDestroy(){
+        updates.stop()
         handler.removeCallbacksAndMessages(null)
         preview?.release()
         source.stop()
