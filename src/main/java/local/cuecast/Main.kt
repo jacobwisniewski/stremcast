@@ -190,7 +190,7 @@ class Main:AppCompatActivity(){
     }
     private fun seek(at:Long){
         val next=at.coerceIn(0L,(durationMs-250).coerceAtLeast(0))
-        position=next
+        save(next)
         display(next)
         preview?.seekTo(next)
         if(server!=null)play(next)
@@ -410,8 +410,8 @@ class Main:AppCompatActivity(){
     }
     private fun ownsMedia()=server?.let { client?.mediaInfo?.contentId?.contains(it.path) }==true
     private fun current()=if(ready && !lost && ownsMedia())offset+(client?.approximateStreamPosition?:0L) else position
-    private fun save(){
-        position=current()
+    private fun save(at:Long=current()){
+        position=at
         if(key.isNotEmpty())prefs.edit().putLong(key,position).apply()
         setResult(RESULT_OK,Intent("com.mxtech.intent.result").putExtra("duration",durationMs.toInt()).putExtra("position",position.toInt()).putExtra("end_by","user"))
     }
