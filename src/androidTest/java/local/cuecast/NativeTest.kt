@@ -9,11 +9,17 @@ import java.net.URL
 class NativeTest {
     @Test fun externalPlayer(){
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
-        for(scheme in listOf("https","http")){
-            val view=android.content.Intent(android.content.Intent.ACTION_VIEW)
-                .setDataAndType(android.net.Uri.parse("$scheme://example.invalid/download?id=sample"),"video/*")
-                .setPackage(ctx.packageName)
-            check(view.resolveActivity(ctx.packageManager)?.className==Main::class.java.name)
+        for(scheme in listOf("https","http","content","file")){
+            for(type in listOf("video/*","video/mp4","video/x-matroska","application/x-matroska","application/mp4","application/octet-stream")){
+                if(type=="application/octet-stream" && scheme in listOf("file","content"))continue
+                val view=android.content.Intent(android.content.Intent.ACTION_VIEW)
+                    .setDataAndType(android.net.Uri.parse("$scheme://example.invalid/download?id=sample"),type)
+                for(browsable in listOf(false,true)){
+                    if(browsable)view.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                    check(ctx.packageManager.queryIntentActivities(view,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                        .any{it.activityInfo.name==Main::class.java.name}){"Missing $scheme $type $browsable"}
+                }
+            }
         }
     }
     @Test fun redirectAndSeek(){

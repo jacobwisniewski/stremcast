@@ -158,7 +158,9 @@ class Main:AppCompatActivity(){
             }.show()
         }.show()
     }
-    private val source by lazy { Source(intent.dataString.orEmpty()) }
+    private val source by lazy {
+        Source(intent.dataString.orEmpty()) { contentResolver.openInputStream(requireNotNull(intent.data)) }
+    }
     private val url get()=source.link
     private val session get()=CastContext.getSharedInstance(this).sessionManager.currentCastSession
     private val client get()=session?.remoteMediaClient
@@ -325,9 +327,21 @@ class Main:AppCompatActivity(){
         })
         status=label("").apply{setTextColor(accent);setPadding(0,dp(8),0,0)}
         panel.addView(status)
-        if(intent.data?.scheme !in listOf("https","http")){
+        if(intent.action==Intent.ACTION_SEND){
+            val shared=intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+                ?:intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.let { android.net.Uri.parse(it) }
+            intent.data=shared
+        }
+        if(intent.data?.scheme !in listOf("https","http","content","file")){
             status.text="In Stremio, open a video with an external player and select Stremcast."
             return
+        }
+        if(intent.data?.scheme=="file"){
+            val file=File(intent.data?.path.orEmpty()).canonicalFile
+            if(!file.path.startsWith(android.os.Environment.getExternalStorageDirectory().canonicalPath+"/") || !file.canRead()){
+                status.text="Android cannot read this file. Share the video from Files."
+                return
+            }
         }
         source.start()
         CastButtonFactory.setUpMediaRouteButton(this,route)

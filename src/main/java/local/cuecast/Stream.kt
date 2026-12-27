@@ -40,12 +40,16 @@ class Server(val dir:File,val captions:Boolean,val delayMs:Int=0):NanoHTTPD(0) {
 }
 
 // Android handles TLS and certificate validation. Only the local decoder can read this URL.
-class Source(private val upstream:String):NanoHTTPD("127.0.0.1",0) {
+class Source(private val upstream:String,private val openLocal:(()->java.io.InputStream?)?=null):NanoHTTPD("127.0.0.1",0) {
     private val key="/"+UUID.randomUUID()
     val link get()="http://127.0.0.1:$listeningPort$key"
     override fun serve(s:IHTTPSession):Response {
         if(s.uri!=key)return newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Missing")
         return try {
+            if(upstream.startsWith("content:") || upstream.startsWith("file:")){
+                val input=openLocal?.invoke() ?: throw java.io.IOException()
+                return newChunkedResponse(Response.Status.OK,"application/octet-stream",input)
+            }
             val c=java.net.URL(upstream).openConnection() as java.net.HttpURLConnection
             c.connectTimeout=15000
             c.readTimeout=30000
@@ -63,7 +67,7 @@ class Source(private val upstream:String):NanoHTTPD("127.0.0.1",0) {
                 else newChunkedResponse(status,c.contentType,body)
             for(h in listOf("Accept-Ranges","Content-Range")) c.getHeaderField(h)?.let{r.addHeader(h,it)}
             r
-        }catch(e:java.io.IOException){newFixedLengthResponse(Response.Status.INTERNAL_ERROR,"text/plain","Read failed")}
+        }catch(e:SecurityException){newFixedLengthResponse(Response.Status.FORBIDDEN,"text/plain","Access denied")}catch(e:java.io.IOException){newFixedLengthResponse(Response.Status.INTERNAL_ERROR,"text/plain","Read failed")}
     }
 }
 
