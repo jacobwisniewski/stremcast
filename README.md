@@ -19,3 +19,9 @@ Tap **Check for updates** on the home screen or below the playback controls. Aut
 ## Build
 
 Install JDK 17, Android SDK 35 and FFmpeg. Run `./gradlew testDebugUnitTest assembleDebug`. Run `./gradlew connectedDebugAndroidTest` with an ARM64 emulator for playback tests.
+
+## Streaming test
+
+With an ARM64 Android emulator running, use `./scripts/stream-test.sh` for a 40-second playback test. Add `--hd` to generate a 1080p H.264 sample at a target of 16 Mbps with FFmpeg.
+
+Two Media3 players read the same HLS relay. The source pauses for four seconds after both players start. The test checks the source request count, caption timing, rendered frames, stalls and playback completion. The log reports times in milliseconds. This tests the media path locally. Cast discovery, Wi-Fi and receiver hardware require a physical device.

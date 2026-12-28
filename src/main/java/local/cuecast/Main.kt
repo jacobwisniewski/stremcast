@@ -60,6 +60,17 @@ class Main:AppCompatActivity(){
     private var job:FFmpegSession?=null
     private var sub:Int?=null
     private var sound:Int?=null
+    private var copyableAudio=emptySet<Int>()
+    private var previewRelay:Server?=null
+    private fun showPreview(relay:Server?,at:Long){
+        val player=preview?:return
+        previewRelay=relay
+        player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,sub==null).build()
+        val item=if(relay==null)MediaItem.fromUri(url) else relay.previewItem()
+        player.setMediaItem(item,if(relay==null)at else (at-offset).coerceAtLeast(0))
+        player.prepare()
+    }
     private var convert=false
     private var preferredAttempt=0
     private val softwareEncoder by lazy {
@@ -207,8 +218,9 @@ class Main:AppCompatActivity(){
         val next=at.coerceIn(0L,(durationMs-250).coerceAtLeast(0))
         save(next)
         display(next)
-        preview?.seekTo(next)
         if(server!=null)play(next)
+        else if(previewRelay!=null || preview?.mediaItemCount==0)showPreview(null,next)
+        else preview?.seekTo(next)
     }
     private val tick=object:Runnable{
         override fun run(){
@@ -218,7 +230,9 @@ class Main:AppCompatActivity(){
                 display(at)
                 val playing=ready && !lost && ownsMedia() && client?.isPlaying==true
                 preview?.let{
-                    if(kotlin.math.abs(it.currentPosition-at)>1200)it.seekTo(at)
+                    val relative=if(previewRelay==null)at else (at-offset).coerceAtLeast(0)
+                    if(it.playbackState==Player.STATE_READY && kotlin.math.abs(it.currentPosition-relative)>1200)
+                        it.seekTo(relative)
                     it.playWhenReady=playing
                 }
                 val action=if(playing)"Pause" else "Play"
@@ -260,6 +274,7 @@ class Main:AppCompatActivity(){
                 override fun onScrubStart(bar:TimeBar,at:Long){
                     dragging=true
                     preview?.pause()
+                    if(previewRelay!=null || preview?.mediaItemCount==0)showPreview(null,at)
                     preview?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                     onScrubMove(bar,at)
                 }
@@ -269,7 +284,7 @@ class Main:AppCompatActivity(){
                 }
                 override fun onScrubStop(bar:TimeBar,at:Long,canceled:Boolean){
                     preview?.setSeekParameters(SeekParameters.EXACT)
-                    if(!canceled)seek(at) else preview?.seekTo(current())
+                    if(!canceled)seek(at) else if(ready)showPreview(server,current()) else preview?.seekTo(current())
                     dragging=false
                 }
             })
@@ -318,8 +333,9 @@ class Main:AppCompatActivity(){
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,sub==null).build()
             player.addListener(object:Player.Listener{
                 override fun onTracksChanged(tracks:androidx.media3.common.Tracks){
-                    player.selectCaption(captionTracks,sub)
+                    if(previewRelay==null)player.selectCaption(captionTracks,sub)
                 }
+                override fun onRenderedFirstFrame(){screen.setCustomErrorMessage(null)}
                 override fun onPlayerError(error:PlaybackException){screen.setCustomErrorMessage("Preview unavailable")}
             })
             screen.player=player
@@ -393,6 +409,9 @@ class Main:AppCompatActivity(){
                 val preferred=runCatching{(captions.locale?:java.util.Locale.getDefault()).isO3Language}.getOrDefault("eng")
                 sub=if(prefs.getBoolean("off",false))null else chooseCaption(tracks,
                     prefs.getString("language",preferred)?:preferred,prefs.getString("role","").orEmpty())
+                copyableAudio=streams.filter{it.type=="audio" && it.codec=="aac" &&
+                    it.allProperties.optString("profile")=="LC" && it.allProperties.optInt("channels") in 1..2 &&
+                    it.allProperties.optInt("sample_rate") in setOf(44100,48000)}.map{it.index.toInt()}.toSet()
                 val audio=streams.filter{it.type=="audio"}.map{it.track()}
                 sound=(audio.firstOrNull{it.default}?:audio.firstOrNull())?.id
                 panel.removeView(status)
@@ -426,7 +445,7 @@ class Main:AppCompatActivity(){
                     if(i!=selected){
                         if(cc){
                             sub=ids[i]
-                            preview?.selectCaption(captionTracks,sub)
+                            if(previewRelay==null)preview?.selectCaption(captionTracks,sub)
                             val edit=prefs.edit().putBoolean("off",sub==null)
                             tracks.getOrNull(i-1)?.let{edit.putString("language",it.iso).putString("role",it.role)}
                             edit.apply()
@@ -461,6 +480,11 @@ class Main:AppCompatActivity(){
         val host=session?.castDevice?.ipAddress
         if(remote==null||host==null){status.text="Select your Chromecast first.";return}
         cleanup()
+        preview?.apply{
+            pause()
+            clearMediaItems()
+        }
+        previewRelay=null
         position=at
         offset=at
         val dir=kotlin.io.path.createTempDirectory(cacheDir.toPath(),"cast").toFile()
@@ -504,7 +528,7 @@ class Main:AppCompatActivity(){
                 status.text="$reason at 480p. Reopen the stream in Stremio to refresh the link."
             }
         }
-        val args=command(url,dir,sub,sound,output!=null,at,output?:Output.FULL,encoder)
+        val args=command(url,dir,sub,sound,output!=null,at,output?:Output.FULL,encoder,sound in copyableAudio && attempt==0)
         job=FFmpegKit.executeWithArgumentsAsync(args){ result->
             runOnUiThread {
                 if(!ReturnCode.isSuccess(result.returnCode))fallback("Conversion failed")
@@ -512,7 +536,7 @@ class Main:AppCompatActivity(){
         }
         thread {
             val started=SystemClock.elapsedRealtime()
-            while(!File(dir,"stream.m3u8").exists() || (relay.captions && !File(dir,"stream_vtt.m3u8").exists())){
+            while(!runCatching{relay.buffered()}.getOrDefault(false)){
                 if(!dir.exists())return@thread
                 if(SystemClock.elapsedRealtime()-started>60000){
                     runOnUiThread { fallback("Stream timed out") }
@@ -527,7 +551,7 @@ class Main:AppCompatActivity(){
                     fallback("No video frames")
                     return@runOnUiThread
                 }
-                val info=MediaInfo.Builder("http://$address:${relay.listeningPort}${relay.path}master.m3u8")
+                val info=MediaInfo.Builder(relay.playbackUrl(address))
                     .setContentType("application/x-mpegURL").setStreamType(MediaInfo.STREAM_TYPE_BUFFERED).build()
                 remote.load(MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(!paused).setCurrentTime(0).build()).setResultCallback {
                     if(server===relay){
@@ -536,6 +560,7 @@ class Main:AppCompatActivity(){
                         if(!ready) {
                             if(it.status.statusCode==2100)fallback("TV rejected video") else cleanup()
                         }else{
+                            if(!dragging)showPreview(relay,current())
                             preferredAttempt=attempt
                             remote.setTextTrackStyle(style())
                             activateCaptions(remote)
@@ -576,3 +601,10 @@ internal fun openRelay(host:InetAddress,relay:Server,done:(Result<String>)->Unit
         main.post{done(result)}
     }
 }
+
+
+internal fun Server.previewItem():MediaItem=MediaItem.Builder()
+    .setUri(playbackUrl("127.0.0.1"))
+    .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+    .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+    .build()

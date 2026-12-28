@@ -12,25 +12,39 @@ fun outputPlan(convert:Boolean):List<Output?> =
     if(convert)Output.entries else listOf(null)+Output.entries
 
 fun command(url:String, dir:File, sub:Int?, audio:Int?, convert:Boolean, start:Long,
-            output:Output=Output.FULL,encoder:String?=null):Array<String> {
-    val args=mutableListOf("-nostdin","-loglevel","error","-protocol_whitelist","http,https,tls,tcp","-ss", (start/1000.0).toString(),"-re","-i",url,"-map","0:v:0","-map",audio?.let{"0:$it"}?:"0:a:0?")
+            output:Output=Output.FULL,encoder:String?=null,copyAudio:Boolean=false,buffered:Boolean=true):Array<String> {
+    val args=mutableListOf("-nostdin","-loglevel","error","-protocol_whitelist","http,https,tls,tcp")
+    // Even a zero seek can discard the first keyframe on an HTTP Matroska stream.
+    if(start>0)args+=listOf("-ss",(start/1000.0).toString())
+    args+="-re"
+    if(buffered)args+=listOf("-readrate_initial_burst","16","-readrate_catchup","1.5")
+    args+=listOf("-i",url,"-map","0:v:0","-map",audio?.let{"0:$it"}?:"0:a:0?")
     if(sub!=null) args+=listOf("-map","0:$sub","-c:s","webvtt")
     if(convert) {
         val size="${output.width}:${output.height}"
         // Give MediaCodec a standard frame while preserving the picture's aspect ratio.
         val filter="scale=$size:force_original_aspect_ratio=decrease:force_divisible_by=2,"+
             "pad=$size:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
-        args+=listOf("-vf",filter,"-c:v","h264_mediacodec","-b:v",output.bitrate,"-g","60","-r","30")
+        args+=listOf("-vf",filter,"-c:v","h264_mediacodec","-b:v",output.bitrate,"-g","60","-fpsmax","30")
         if(encoder!=null)args+=listOf("-codec_name",encoder)
     }
     else args+=listOf("-c:v","copy")
-    args+=listOf("-c:a","aac","-ac","2","-f","hls","-hls_time","4","-hls_playlist_type","event","-hls_flags","temp_file",File(dir,"stream.m3u8").path)
+    args+=if(copyAudio)listOf("-c:a","copy") else listOf("-c:a","aac","-ac","2")
+    args+=listOf("-f","hls","-hls_time","4","-hls_playlist_type","event","-hls_flags","temp_file",File(dir,"stream.m3u8").path)
     return args.toTypedArray()
 }
 
 class Server(val dir:File,val captions:Boolean,val delayMs:Int=0,language:String="und"):NanoHTTPD(0) {
     private val tag=language.takeIf{it.matches(Regex("[A-Za-z0-9-]{1,40}"))}?:"und"
     val path="/"+UUID.randomUUID()+"/"
+    fun playbackUrl(host:String)="http://$host:$listeningPort${path}master.m3u8"
+
+    // Wait for two complete segments unless the stream ends first.
+    fun buffered():Boolean {
+        val list=File(dir,"stream.m3u8")
+        if(!list.isFile || (captions && !File(dir,"stream_vtt.m3u8").isFile))return false
+        return File(dir,"stream1.ts").isFile || list.readText().contains("#EXT-X-ENDLIST")
+    }
     override fun serve(s:IHTTPSession):Response {
         val name=s.uri.removePrefix(path)
         if(!s.uri.startsWith(path)||!name.matches(Regex("master.m3u8|stream(_vtt)?\\.m3u8|stream[0-9]+\\.(ts|vtt)")))

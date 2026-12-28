@@ -52,7 +52,7 @@ class RelayTest {
             val mkv=File(temp,"fixture.mkv")
             run("-f","lavfi","-i","color=d=5","-f","lavfi","-i","sine=d=5","-i",srt.path,"-c:v","libx264","-g","50","-c:a","aac","-c:s","srt",mkv.path)
             source.start()
-            run(*command(source.link,temp,2,1,false,0))
+            run(*command(source.link,temp,2,1,false,0,buffered=false))
             server.start()
             val base="http://127.0.0.1:${server.listeningPort}${server.path}"
             fun get(name:String)=URL(base+name).readText()
