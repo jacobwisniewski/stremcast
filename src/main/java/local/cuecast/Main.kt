@@ -296,6 +296,7 @@ class Main:AppCompatActivity(){
         choices=row()
         panel.addView(choices)
         panel.addView(button("Stop and return"){finish()}.apply{strokeWidth=0;setTextColor(muted)})
+        updates.addCheckButton(panel)
         preview=ExoPlayer.Builder(this).build().also{ player->
             player.volume=0f
             player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
@@ -336,6 +337,7 @@ class Main:AppCompatActivity(){
             intent.data=shared
         }
         if(intent.data?.scheme !in listOf("https","http","content","file")){
+            updates.addCheckButton(panel)
             status.text="In Stremio, open a video with an external player and select Stremcast."
             return
         }

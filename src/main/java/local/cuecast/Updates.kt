@@ -64,7 +64,7 @@ class UpdateWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
         Result.success()
     }catch(e:Exception){
         android.util.Log.w("Updates","Check failed: ${e.javaClass.simpleName}")
-        if(runAttemptCount<2)Result.retry() else Result.failure()
+        if(!inputData.getBoolean("manual",false) && runAttemptCount<2)Result.retry() else Result.failure()
     }
 
     private fun download(){
@@ -103,6 +103,53 @@ class Updates(private val activity:Main,private val busy:()->Boolean){
     private val button=Button(activity).apply{isAllCaps=false;visibility=View.GONE}
     private val listener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->refresh()}
     private var awaitingPermission=false
+    private val check=com.google.android.material.button.MaterialButton(
+        activity,null,com.google.android.material.R.attr.materialButtonOutlinedStyle
+    ).apply {
+        text="Check for updates"
+        isAllCaps=false
+        setOnClickListener { checkNow() }
+    }
+    private val message=android.widget.TextView(activity).apply{
+        gravity=android.view.Gravity.CENTER
+        accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        text="Version ${activity.installed().versionName}"
+    }
+    fun addCheckButton(panel:android.widget.LinearLayout){
+        panel.addView(check)
+        panel.addView(message)
+    }
+    private fun checkNow(){
+        val network=activity.getSystemService(android.net.ConnectivityManager::class.java)
+        if(network.isActiveNetworkMetered){
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                .setTitle("Check on a metered connection?")
+                .setMessage("If an update is available, Stremcast will download it using this connection.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Check now"){_,_->enqueueCheck()}.show()
+        }else enqueueCheck()
+    }
+    private fun enqueueCheck(){
+        check.isEnabled=false
+        message.text="Checking for updates…"
+        val work=OneTimeWorkRequestBuilder<UpdateWorker>()
+            .setInputData(workDataOf("manual" to true)).build()
+        val manager=WorkManager.getInstance(activity)
+        val live=manager.getWorkInfoByIdLiveData(work.id)
+        live.observe(activity){info->
+            if(info==null || !info.state.isFinished)return@observe
+            live.removeObservers(activity)
+            check.isEnabled=true
+            refresh()
+            message.text=when {
+                info.state!=WorkInfo.State.SUCCEEDED -> "Update check failed. Try again."
+                prefs.getLong("code",0)>activity.installed().longVersionCode && activity.apk().exists() ->
+                    if(busy())"Update ready. Stop casting to install." else "Update ready to install."
+                else -> "Version ${activity.installed().versionName} is up to date."
+            }
+        }
+        manager.enqueue(work)
+    }
     fun start():Button {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         button.setOnClickListener{install()}

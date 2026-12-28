@@ -14,7 +14,7 @@ Use **Captions** to select a text track or adjust timing and appearance. Image s
 
 ## Updates
 
-The app checks GitHub every six hours on an unmetered connection. It downloads the latest APK and verifies its size, checksum and signing certificate. Tap **Install update** when playback has stopped. Android may ask you to allow installs from this app.
+Tap **Check for updates** on the home screen or below the playback controls. Automatic checks run every six hours on an unmetered connection. It downloads the latest APK and verifies its size, checksum and signing certificate. Tap **Install update** when playback has stopped. Android may ask you to allow installs from this app.
 
 ## Build
 
