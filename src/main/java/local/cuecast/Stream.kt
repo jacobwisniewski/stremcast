@@ -28,7 +28,8 @@ fun command(url:String, dir:File, sub:Int?, audio:Int?, convert:Boolean, start:L
     return args.toTypedArray()
 }
 
-class Server(val dir:File,val captions:Boolean,val delayMs:Int=0):NanoHTTPD(0) {
+class Server(val dir:File,val captions:Boolean,val delayMs:Int=0,language:String="und"):NanoHTTPD(0) {
+    private val tag=language.takeIf{it.matches(Regex("[A-Za-z0-9-]{1,40}"))}?:"und"
     val path="/"+UUID.randomUUID()+"/"
     override fun serve(s:IHTTPSession):Response {
         val name=s.uri.removePrefix(path)
@@ -39,7 +40,7 @@ class Server(val dir:File,val captions:Boolean,val delayMs:Int=0):NanoHTTPD(0) {
         val response=when {
             s.method==Method.OPTIONS -> newFixedLengthResponse("")
             name=="master.m3u8" -> {
-                val track=if(captions) "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"Captions\",DEFAULT=YES,AUTOSELECT=YES,URI=\"stream_vtt.m3u8\"\n" else ""
+                val track=if(captions) "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"Captions\",LANGUAGE=\"$tag\",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI=\"stream_vtt.m3u8\"\n" else ""
                 val group=if(captions) ",SUBTITLES=\"cc\"" else ""
                 newFixedLengthResponse(Response.Status.OK,mime,"#EXTM3U\n${track}#EXT-X-STREAM-INF:BANDWIDTH=8000000$group\nstream.m3u8\n")
             }

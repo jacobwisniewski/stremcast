@@ -73,6 +73,15 @@ class Main:AppCompatActivity(){
     private var durationMs=0L
     private var key=""
     private var delayMs=0
+    private var captionTracks=emptyList<Track>()
+    private var activationAttempts=0
+    private fun activateCaptions(remote:com.google.android.gms.cast.framework.media.RemoteMediaClient){
+        if(sub==null || !ownsMedia() || activationAttempts>=4)return
+        val media=remote.mediaStatus?:return
+        val ids=captionSelection(remote.mediaInfo?.mediaTracks.orEmpty(),media.activeTrackIds?:longArrayOf())?:return
+        activationAttempts++
+        remote.setActiveMediaTracks(ids)
+    }
     private var lost=false
     private var paused=false
     private var target:String?=null
@@ -89,6 +98,7 @@ class Main:AppCompatActivity(){
                     LinkAction.TRACK -> {
                         lost=false
                         if(remote!=null){
+                            activateCaptions(remote)
                             paused=remote.isPaused
                             if(remote.isPlaying || paused){
                                 save()
@@ -305,8 +315,11 @@ class Main:AppCompatActivity(){
         preview=ExoPlayer.Builder(this).build().also{ player->
             player.volume=0f
             player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,sub==null).build()
             player.addListener(object:Player.Listener{
+                override fun onTracksChanged(tracks:androidx.media3.common.Tracks){
+                    player.selectCaption(captionTracks,sub)
+                }
                 override fun onPlayerError(error:PlaybackException){screen.setCustomErrorMessage("Preview unavailable")}
             })
             screen.player=player
@@ -375,6 +388,7 @@ class Main:AppCompatActivity(){
                     (pixelFormat.isNotEmpty() && pixelFormat !in setOf("yuv420p","yuvj420p")) ||
                     video.allProperties.optInt("level")>41 || fps>if((video.height?:0)>720)30.1 else 60.1
                 val tracks=streams.filter{it.type=="subtitle"}.map{it.track()}
+                captionTracks=tracks
                 val captions=getSystemService(android.view.accessibility.CaptioningManager::class.java)
                 val preferred=runCatching{(captions.locale?:java.util.Locale.getDefault()).isO3Language}.getOrDefault("eng")
                 sub=if(prefs.getBoolean("off",false))null else chooseCaption(tracks,
@@ -412,6 +426,7 @@ class Main:AppCompatActivity(){
                     if(i!=selected){
                         if(cc){
                             sub=ids[i]
+                            preview?.selectCaption(captionTracks,sub)
                             val edit=prefs.edit().putBoolean("off",sub==null)
                             tracks.getOrNull(i-1)?.let{edit.putString("language",it.iso).putString("role",it.role)}
                             edit.apply()
@@ -451,7 +466,9 @@ class Main:AppCompatActivity(){
         val dir=kotlin.io.path.createTempDirectory(cacheDir.toPath(),"cast").toFile()
         target=session?.castDevice?.deviceId
         lost=false
-        val relay=Server(dir,sub!=null,delayMs)
+        activationAttempts=0
+        val language=captionTracks.firstOrNull{it.id==sub}?.language?.toLanguageTag()?:"und"
+        val relay=Server(dir,sub!=null,delayMs,language)
         server=relay
         updates.refresh()
         status.text="Connecting to Chromecast…"
@@ -521,6 +538,7 @@ class Main:AppCompatActivity(){
                         }else{
                             preferredAttempt=attempt
                             remote.setTextTrackStyle(style())
+                            activateCaptions(remote)
                         }
                     }
                 }
