@@ -1,9 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-args=()
+args=(-Pandroid.testInstrumentationRunnerArguments.runs="${RUNS:-1}")
 case "${1:-}" in
-  --hd)
+  --hd|--compare)
+    if [[ "$1" == --compare ]]; then
+      args+=(-Pandroid.testInstrumentationRunnerArguments.compare=true)
+    fi
     file=src/androidTest/assets/stress.mkv
     if [[ -e "$file" ]]; then echo "File exists: $file" >&2; exit 1; fi
     work=$(mktemp -d)
@@ -16,8 +19,10 @@ case "${1:-}" in
     args+=(-Pandroid.testInstrumentationRunnerArguments.hd=true)
     ;;
   "") args+=(-Pandroid.testInstrumentationRunnerArguments.hd=false);;
-  *) echo "Usage: $0 [--hd]" >&2; exit 1;;
+  *) echo "Usage: $0 [--hd|--compare]" >&2; exit 1;;
 esac
+status=0
 ./gradlew connectedDebugAndroidTest \
-  -Pandroid.testInstrumentationRunnerArguments.class=local.cuecast.StreamingTest "${args[@]}"
+  -Pandroid.testInstrumentationRunnerArguments.class=local.cuecast.StreamingTest "${args[@]}" || status=$?
 grep -h StreamBench build/outputs/androidTest-results/connected/debug/*/logcat*StreamingTest*
+exit "$status"

@@ -53,6 +53,19 @@ class StreamingTest {
     }
 
     @Test fun twoPlayersWithStall(){
+        val options=InstrumentationRegistry.getArguments()
+        val profiles=if(options.getString("compare")=="true"){
+            listOf("baseline","short","probe","interleave","combined","production")
+        }else{
+            List(options.getString("runs","1").toInt().coerceIn(1,10)){"production"}
+        }
+        val failures=profiles.mapNotNull { profile ->
+            runCatching{runPlayback(profile)}.exceptionOrNull()?.also{android.util.Log.e("StreamBench",profile,it)}
+        }
+        failures.firstOrNull()?.let{throw it}
+    }
+
+    private fun runPlayback(profile:String){
         val inst=InstrumentationRegistry.getInstrumentation()
         val ctx=inst.targetContext
         val hd=InstrumentationRegistry.getArguments().getString("hd")=="true"
@@ -91,7 +104,16 @@ class StreamingTest {
             val address=CompletableFuture<String>()
             openRelay(InetAddress.getByName("10.0.2.2"),relay){it.fold(address::complete,address::completeExceptionally)}
             val host=address.get(5,TimeUnit.SECONDS)
-            session=FFmpegKit.executeWithArgumentsAsync(command(source.link,dir,2,1,false,0,copyAudio=true)){}
+            val args=command(source.link,dir,2,1,false,0,copyAudio=true).toMutableList()
+            if(profile!="production"){
+                // Restore the v0.2.16 settings before each isolated experiment.
+                val delta=args.indexOf("-max_interleave_delta")
+                args.subList(delta,delta+2).clear()
+                args[args.indexOf("-hls_time")+1]=if(profile=="short" || profile=="combined")"2" else "4"
+                if(profile=="probe")args.addAll(args.indexOf("-i"),listOf("-analyzeduration","500000","-probesize","1048576"))
+                if(profile in listOf("interleave","combined"))args.addAll(args.indexOf("-f"),listOf("-max_interleave_delta","1000000"))
+            }
+            session=FFmpegKit.executeWithArgumentsAsync(args.toTypedArray()){}
             while(!relay.buffered()){
                 check(elapsedRealtime()-start<20000){session.output}
                 Thread.sleep(50)
@@ -103,10 +125,16 @@ class StreamingTest {
             }
             val ends=listOf(tv,phone).map{it.end.get(50,TimeUnit.SECONDS)}
             inst.runOnMainSync {
-                for(p in listOf(tv,phone)){
+                val players=listOf(tv,phone)
+                for(p in players){
                     val frames=p.player.videoDecoderCounters?.renderedOutputBufferCount?:0
-                    android.util.Log.i("StreamBench","requests=${requests.get()} ready=$buffered first=${p.first-start} stallAt=${stall.getNow(-1)-start} stalls=${p.stalls} cue=${p.caption} frames=$frames ends=$ends")
-                    check(stall.getNow(-1)>=p.first && frames>800 && p.caption in 500..1700 && p.stalls==0)
+                    android.util.Log.i("StreamBench","profile=$profile player=${if(p===tv)"tv" else "phone"} requests=${requests.get()} ready=$buffered first=${p.first-start} stallAt=${stall.getNow(-1)-start} stalls=${p.stalls} cue=${p.caption} frames=$frames ends=$ends")
+                }
+                for(p in players){
+                    check(stall.getNow(-1)>=p.first)
+                    check((p.player.videoDecoderCounters?.renderedOutputBufferCount?:0)>800)
+                    check(p.caption in 500..1700)
+                    check(p.stalls==0){"$profile had ${p.stalls} stalls"}
                 }
             }
             check(stall.isDone && requests.get()==1 && ends.all{it in 39500..41000})

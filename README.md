@@ -25,3 +25,7 @@ Install JDK 17, Android SDK 35 and FFmpeg. Run `./gradlew testDebugUnitTest asse
 With an ARM64 Android emulator running, use `./scripts/stream-test.sh` for a 40-second playback test. Add `--hd` to generate a 1080p H.264 sample at a target of 16 Mbps with FFmpeg.
 
 Two Media3 players read the same HLS relay. The source pauses for four seconds after both players start. The test checks the source request count, caption timing, rendered frames, stalls and playback completion. The log reports times in milliseconds. This tests the media path locally. Cast discovery, Wi-Fi and receiver hardware require a physical device.
+
+Use `RUNS=3 ./scripts/stream-test.sh --hd` to repeat the test with one video. Use `./scripts/stream-test.sh --compare` to compare the v0.2.16 settings with shorter segments, a shorter input scan, a one-second interleave limit, shorter segments with that limit, and the current settings. The test runs all six cases and returns an error if any case fails. Experimental settings can cause playback errors.
+
+In the StreamBench log, `ready` is the time until the relay has two segments. `first` is the time until the player displays the first frame. Both times start when the local relay starts. They exclude Stremio, device selection and the Cast connection.

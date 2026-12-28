@@ -57,6 +57,9 @@ class RelayTest {
             val base="http://127.0.0.1:${server.listeningPort}${server.path}"
             fun get(name:String)=URL(base+name).readText()
             assertTrue(get("master.m3u8").contains("stream_vtt.m3u8"))
+            for(name in listOf("stream.m3u8","stream_vtt.m3u8")){
+                assertTrue(get(name).startsWith("#EXTM3U\n#EXT-X-START:TIME-OFFSET=0\n"))
+            }
             assertTrue(get("stream.m3u8").contains("stream0.ts"))
             assertTrue(get("stream_vtt.m3u8").contains("stream0.vtt"))
             assertTrue(get("stream0.vtt").contains("Hello café"))

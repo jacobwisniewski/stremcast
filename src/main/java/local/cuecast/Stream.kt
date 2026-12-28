@@ -30,6 +30,8 @@ fun command(url:String, dir:File, sub:Int?, audio:Int?, convert:Boolean, start:L
     }
     else args+=listOf("-c:v","copy")
     args+=if(copyAudio)listOf("-c:a","copy") else listOf("-c:a","aac","-ac","2")
+    // Sparse captions can keep seconds of video queued in the muxer.
+    if(sub!=null)args+=listOf("-max_interleave_delta","4000000")
     args+=listOf("-f","hls","-hls_time","4","-hls_playlist_type","event","-hls_flags","temp_file",File(dir,"stream.m3u8").path)
     return args.toTypedArray()
 }
@@ -60,7 +62,11 @@ class Server(val dir:File,val captions:Boolean,val delayMs:Int=0,language:String
             }
             !file.isFile -> newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Missing")
             name.endsWith(".vtt") -> newFixedLengthResponse(Response.Status.OK,"text/vtt",file.readText().replaceFirst("WEBVTT","WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:${captionClock(delayMs)}"))
-            else -> newFixedLengthResponse(Response.Status.OK,if(name.endsWith(".ts")) "video/mp2t" else mime,file.inputStream(),file.length())
+            // The relay already starts at the requested movie position. A live-edge
+            // start can skip the first segment when the input fills the buffer quickly.
+            name.endsWith(".m3u8") -> newFixedLengthResponse(Response.Status.OK,mime,
+                file.readText().replaceFirst("#EXTM3U","#EXTM3U\n#EXT-X-START:TIME-OFFSET=0"))
+            else -> newFixedLengthResponse(Response.Status.OK,"video/mp2t",file.inputStream(),file.length())
         }
         response.addHeader("Access-Control-Allow-Origin","*")
         response.addHeader("Access-Control-Allow-Headers","Range,Content-Type")
