@@ -66,15 +66,22 @@ class NativeTest {
     }
     @Test fun nativePlayback()=fixture(false)
     @Test fun uhdPlayback(){repeat(3){fixture(true)}}
+    @Test fun hdrAudio(){
+        for(voice in 1..2){
+            val start=android.os.SystemClock.elapsedRealtime()
+            fixture(true,audio=voice,hdr=true)
+            android.util.Log.i("FormatBench","HDR voice=$voice ms=${android.os.SystemClock.elapsedRealtime()-start}")
+        }
+    }
     @Test fun multipleCaptions()=fixture(false,true)
     @Test fun audioCommentary()=fixture(false,true,7)
     @Test fun audioOriginal()=fixture(false,true,1)
     @Test fun wideFull()=fixture(false,wide=Output.FULL)
     @Test fun wideHD()=fixture(false,wide=Output.HD)
     @Test fun wideSoftware()=fixture(false,wide=Output.SD)
-    private fun fixture(uhd:Boolean,multi:Boolean=false,audio:Int=6,wide:Output?=null){
+    private fun fixture(uhd:Boolean,multi:Boolean=false,audio:Int=6,wide:Output?=null,hdr:Boolean=false){
         val inst=InstrumentationRegistry.getInstrumentation()
-        val bytes=inst.context.assets.open(if(wide!=null)"wide.mkv" else if(uhd)"uhd.mkv" else if(multi)"tracks.mkv" else "a.mkv").readBytes()
+        val bytes=inst.context.assets.open(if(hdr)"hdr.mkv" else if(wide!=null)"wide.mkv" else if(uhd)"uhd.mkv" else if(multi)"tracks.mkv" else "a.mkv").readBytes()
         val origin=object:NanoHTTPD("127.0.0.1",0){
             override fun serve(s:IHTTPSession)=newFixedLengthResponse(Response.Status.OK,"video/x-matroska",bytes.inputStream(),bytes.size.toLong())
         }
@@ -100,7 +107,7 @@ class NativeTest {
                 .first{it.isEncoder && it.isSoftwareOnly && "video/avc" in it.supportedTypes}.name else null
             var attempts=0
             do {
-            val result=FFmpegKit.executeWithArguments(command(source.link,dir,chosen,if(multi)audio else 1,uhd || wide!=null,0,wide?:Output.FULL,encoder))
+            val result=FFmpegKit.executeWithArguments(command(source.link,dir,chosen,if(multi || hdr)audio else 1,uhd || wide!=null,0,wide?:Output.FULL,encoder))
             check(ReturnCode.isSuccess(result.returnCode)){result.output}
             attempts++
             if(hasVideo(dir))break

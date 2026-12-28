@@ -9,7 +9,36 @@ concurrency:
   group: stremcast-release
   cancel-in-progress: false
 jobs:
+  playback:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Enable KVM
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: ./gradlew -PemulatorTest connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=local.cuecast.StreamingTest,local.cuecast.ReceiverTest,local.cuecast.InteractionTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playback-results
+          path: build/reports/androidTests/connected/debug
   release:
+    needs: playback
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25

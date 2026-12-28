@@ -62,13 +62,15 @@ class Main:AppCompatActivity(){
     private var sound:Int?=null
     private var copyableAudio=emptySet<Int>()
     private var previewRelay:Server?=null
+    private var previewBase=0L
     private fun showPreview(relay:Server?,at:Long){
         val player=preview?:return
         previewRelay=relay
+        previewBase=relay?.window?.startMs?:0L
         player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,sub==null).build()
         val item=if(relay==null)MediaItem.fromUri(url) else relay.previewItem()
-        player.setMediaItem(item,if(relay==null)at else (at-offset).coerceAtLeast(0))
+        player.setMediaItem(item,if(relay==null)at else (at-offset-previewBase).coerceAtLeast(0))
         player.prepare()
     }
     private var convert=false
@@ -109,6 +111,7 @@ class Main:AppCompatActivity(){
                     LinkAction.TRACK -> {
                         lost=false
                         if(remote!=null){
+                            server?.window?.playedMs=remote.approximateStreamPosition.coerceAtLeast(0)
                             activateCaptions(remote)
                             paused=remote.isPaused
                             if(remote.isPlaying || paused){
@@ -214,11 +217,27 @@ class Main:AppCompatActivity(){
         remaining.text=if(durationMs>0)"−"+clockText((durationMs-at).coerceAtLeast(0)+999) else "Live"
         timeline.setPosition(at)
     }
+    private var seekId=0L
     private fun seek(at:Long){
         val next=at.coerceIn(0L,(durationMs-250).coerceAtLeast(0))
         save(next)
         display(next)
-        if(server!=null)play(next)
+        val relay=server
+        val remote=client
+        val relative=next-offset
+        val request=++seekId
+        if(relay!=null && ready && !lost && ownsMedia() && remote!=null && relay.window.contains(relative)){
+            val options=MediaSeekOptions.Builder().setPosition(relative).build()
+            remote.seek(options).setResultCallback { result ->
+                if(server!==relay || request!=seekId || !ownsMedia())return@setResultCallback
+                if(!result.status.isSuccess)play(next)
+                else {
+                    relay.window.playedMs=relative
+                    if(previewRelay!==relay)showPreview(relay,next)
+                    else preview?.seekTo((relative-relay.window.startMs).coerceAtLeast(0))
+                }
+            }
+        }else if(relay!=null)play(next)
         else if(previewRelay!=null || preview?.mediaItemCount==0)showPreview(null,next)
         else preview?.seekTo(next)
     }
@@ -230,7 +249,9 @@ class Main:AppCompatActivity(){
                 display(at)
                 val playing=ready && !lost && ownsMedia() && client?.isPlaying==true
                 preview?.let{
-                    val relative=if(previewRelay==null)at else (at-offset).coerceAtLeast(0)
+                    val timeline=it.currentTimeline
+                    val shift=if(timeline.isEmpty)0L else timeline.getWindow(0,androidx.media3.common.Timeline.Window()).positionInFirstPeriodMs
+                    val relative=if(previewRelay==null)at else (at-offset-previewBase-shift).coerceAtLeast(0)
                     if(it.playbackState==Player.STATE_READY && kotlin.math.abs(it.currentPosition-relative)>1200)
                         it.seekTo(relative)
                     it.playWhenReady=playing
@@ -244,7 +265,13 @@ class Main:AppCompatActivity(){
             handler.postDelayed(this,400)
         }
     }
-    override fun onStart(){super.onStart();visible=true;handler.post(tick)}
+    override fun onStart(){
+        super.onStart()
+        visible=true
+        val relay=server
+        if(ready && relay!=null && ownsMedia())showPreview(relay,current())
+        handler.post(tick)
+    }
     override fun onStop(){visible=false;handler.removeCallbacks(tick);preview?.pause();super.onStop()}
     private fun controls(title:String?,format:String){
         val screen=PlayerView(this).apply{
@@ -396,6 +423,7 @@ class Main:AppCompatActivity(){
                 val title=intent.getStringExtra("title")?.takeIf{it.isNotBlank()}
                 key=progressKey(title?.let{"$it/$durationMs"}?:intent.dataString.orEmpty())
                 position=resumePoint((intent.extras?.get("position") as? Number)?.toLong()?:prefs.getLong(key,0),durationMs)
+                save(position)
                 handler.post(monitor)
                 val pixelFormat=video.allProperties.optString("pix_fmt")
                 val rate=video.averageFrameRate.orEmpty().split("/").mapNotNull{it.toDoubleOrNull()}
@@ -469,6 +497,7 @@ class Main:AppCompatActivity(){
         lost=false
         job?.cancel()
         val old=server
+        old?.window?.closed=true
         server=null
         if(!isDestroyed)updates.refresh()
         thread { old?.stop();old?.dir?.deleteRecursively() }
@@ -487,7 +516,11 @@ class Main:AppCompatActivity(){
         previewRelay=null
         position=at
         offset=at
-        val dir=kotlin.io.path.createTempDirectory(cacheDir.toPath(),"cast").toFile()
+        if(cacheDir.usableSpace<128_000_000L){
+            status.text="Free some storage on the phone and try again."
+            return
+        }
+        val dir=runCatching{SessionFiles.create(noBackupFilesDir)}.getOrElse{status.text="Cannot create video buffer.";return}
         target=session?.castDevice?.deviceId
         lost=false
         activationAttempts=0
@@ -528,7 +561,27 @@ class Main:AppCompatActivity(){
                 status.text="$reason at 480p. Reopen the stream in Stremio to refresh the link."
             }
         }
-        val args=command(url,dir,sub,sound,output!=null,at,output?:Output.FULL,encoder,sound in copyableAudio && attempt==0)
+        thread(name="Playback storage"){
+            while(!relay.window.closed && dir.exists()){
+                relay.window.refresh()
+                val low=dir.usableSpace<64_000_000L
+                if(low || dir.listFiles().orEmpty().sumOf{it.length()}>440_000_000L){
+                    runOnUiThread{
+                        if(server===relay){
+                            if(!low && output==null)fallback("Video buffer full")
+                            else{
+                                if(ready && ownsMedia()){save();client?.stop()}
+                                cleanup()
+                                status.text="Video buffer full. Free storage or choose a smaller stream."
+                            }
+                        }
+                    }
+                    break
+                }
+                Thread.sleep(500)
+            }
+        }
+        val args=command(source.playback(relay),dir,sub,sound,output!=null,at,output?:Output.FULL,encoder,sound in copyableAudio && attempt==0)
         job=FFmpegKit.executeWithArgumentsAsync(args){ result->
             runOnUiThread {
                 if(!ReturnCode.isSuccess(result.returnCode))fallback("Conversion failed")
@@ -563,6 +616,7 @@ class Main:AppCompatActivity(){
                             if(!dragging)showPreview(relay,current())
                             preferredAttempt=attempt
                             remote.setTextTrackStyle(style())
+                            server?.window?.playedMs=remote.approximateStreamPosition.coerceAtLeast(0)
                             activateCaptions(remote)
                         }
                     }

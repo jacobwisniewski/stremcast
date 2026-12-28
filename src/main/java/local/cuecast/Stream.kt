@@ -32,11 +32,13 @@ fun command(url:String, dir:File, sub:Int?, audio:Int?, convert:Boolean, start:L
     args+=if(copyAudio)listOf("-c:a","copy") else listOf("-c:a","aac","-ac","2")
     // Sparse captions can keep seconds of video queued in the muxer.
     if(sub!=null)args+=listOf("-max_interleave_delta","4000000")
-    args+=listOf("-f","hls","-hls_time","4","-hls_playlist_type","event","-hls_flags","temp_file",File(dir,"stream.m3u8").path)
+    args+=listOf("-f","hls","-hls_time","4","-hls_list_size","10","-hls_delete_threshold","2","-hls_flags","temp_file+delete_segments",File(dir,"stream.m3u8").path)
     return args.toTypedArray()
 }
 
 class Server(val dir:File,val captions:Boolean,val delayMs:Int=0,language:String="und"):NanoHTTPD(0) {
+    val window=PlaybackWindow(dir)
+    override fun stop(){window.closed=true;super.stop()}
     private val tag=language.takeIf{it.matches(Regex("[A-Za-z0-9-]{1,40}"))}?:"und"
     val path="/"+UUID.randomUUID()+"/"
     fun playbackUrl(host:String)="http://$host:$listeningPort${path}master.m3u8"
@@ -78,19 +80,22 @@ class Server(val dir:File,val captions:Boolean,val delayMs:Int=0,language:String
 // Android handles TLS and certificate validation. Only the local decoder can read this URL.
 class Source(private val upstream:String,private val openLocal:(()->java.io.InputStream?)?=null):NanoHTTPD("127.0.0.1",0) {
     private val key="/"+UUID.randomUUID()
+    @Volatile private var active:Server?=null
+    fun playback(relay:Server):String{
+        active=relay
+        return "$link?cast=${relay.path.trim('/')}"
+    }
     val link get()="http://127.0.0.1:$listeningPort$key"
     override fun serve(s:IHTTPSession):Response {
         if(s.uri!=key)return newFixedLengthResponse(Response.Status.NOT_FOUND,"text/plain","Missing")
+        val relay=active?.takeIf{s.queryParameterString=="cast=${it.path.trim('/')}"}
+        fun paced(input:java.io.InputStream)=relay?.window?.pace(input)?:input
         return try {
             if(upstream.startsWith("content:") || upstream.startsWith("file:")){
                 val input=openLocal?.invoke() ?: throw java.io.IOException()
-                return newChunkedResponse(Response.Status.OK,"application/octet-stream",input)
+                return newChunkedResponse(Response.Status.OK,"application/octet-stream",paced(input))
             }
-            val c=java.net.URL(upstream).openConnection() as java.net.HttpURLConnection
-            c.connectTimeout=15000
-            c.readTimeout=30000
-            c.setRequestProperty("Accept-Encoding","identity")
-            s.headers["range"]?.let{c.setRequestProperty("Range",it)}
+            val c=connectVideo(upstream,s.headers["range"])
             val code=c.responseCode
             if(code!=200 && code!=206){
                 c.disconnect()
@@ -98,9 +103,10 @@ class Source(private val upstream:String,private val openLocal:(()->java.io.Inpu
             }
             val status=if(code==206)Response.Status.PARTIAL_CONTENT else Response.Status.OK
             val length=c.contentLengthLong
-            val body=c.inputStream
+            val body=paced(RecoveringBody(upstream,c))
             val r=if(length>=0)newFixedLengthResponse(status,c.contentType,body,length)
                 else newChunkedResponse(status,c.contentType,body)
+            r.closeConnection(true)
             for(h in listOf("Accept-Ranges","Content-Range")) c.getHeaderField(h)?.let{r.addHeader(h,it)}
             r
         }catch(e:SecurityException){newFixedLengthResponse(Response.Status.FORBIDDEN,"text/plain","Access denied")}catch(e:java.io.IOException){newFixedLengthResponse(Response.Status.INTERNAL_ERROR,"text/plain","Read failed")}
