@@ -18,6 +18,15 @@ class RelayTest {
             assertFalse(command("http://example.invalid",dir,null,null,false,0).contains("webvtt"))
         } finally {server.stop();dir.deleteRecursively()}
     }
+    @Test fun retryFromWideScreenPosition(){
+        assertEquals(listOf(null,Output.FULL,Output.HD,Output.SD),outputPlan(false))
+        assertEquals(listOf(Output.FULL,Output.HD,Output.SD),outputPlan(true))
+        for(output in outputPlan(true).filterNotNull()){
+            val args=command("https://example.invalid/movie",File("."),7,3,true,2795000L,output).toList()
+            assertTrue(args.containsAll(listOf("2795.0","0:7","0:3","webvtt","aac","h264_mediacodec")))
+            assertTrue(args[args.indexOf("-vf")+1].contains("pad=${output.width}:${output.height}:"))
+        }
+    }
     @Test fun conversionPlan(){
         val args=command("http://example.invalid",File("."),5,2,true,30500).toList()
         assertTrue(args.containsAll(listOf("30.5","0:5","0:2","h264_mediacodec","webvtt")))

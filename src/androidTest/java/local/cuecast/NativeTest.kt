@@ -69,9 +69,12 @@ class NativeTest {
     @Test fun multipleCaptions()=fixture(false,true)
     @Test fun audioCommentary()=fixture(false,true,7)
     @Test fun audioOriginal()=fixture(false,true,1)
-    private fun fixture(uhd:Boolean,multi:Boolean=false,audio:Int=6){
+    @Test fun wideFull()=fixture(false,wide=Output.FULL)
+    @Test fun wideHD()=fixture(false,wide=Output.HD)
+    @Test fun wideSoftware()=fixture(false,wide=Output.SD)
+    private fun fixture(uhd:Boolean,multi:Boolean=false,audio:Int=6,wide:Output?=null){
         val inst=InstrumentationRegistry.getInstrumentation()
-        val bytes=inst.context.assets.open(if(uhd)"uhd.mkv" else if(multi)"tracks.mkv" else "a.mkv").readBytes()
+        val bytes=inst.context.assets.open(if(wide!=null)"wide.mkv" else if(uhd)"uhd.mkv" else if(multi)"tracks.mkv" else "a.mkv").readBytes()
         val origin=object:NanoHTTPD("127.0.0.1",0){
             override fun serve(s:IHTTPSession)=newFixedLengthResponse(Response.Status.OK,"video/x-matroska",bytes.inputStream(),bytes.size.toLong())
         }
@@ -93,13 +96,15 @@ class NativeTest {
                 check(chooseCaption(tracks,"spa","")==5)
             }
             val chosen=chooseCaption(tracks,"eng",if(multi)"SDH" else "")
+            val encoder=if(wide==Output.SD)android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+                .first{it.isEncoder && it.isSoftwareOnly && "video/avc" in it.supportedTypes}.name else null
             var attempts=0
             do {
-            val result=FFmpegKit.executeWithArguments(command(source.link,dir,chosen,if(multi)audio else 1,uhd,0))
+            val result=FFmpegKit.executeWithArguments(command(source.link,dir,chosen,if(multi)audio else 1,uhd || wide!=null,0,wide?:Output.FULL,encoder))
             check(ReturnCode.isSuccess(result.returnCode)){result.output}
             attempts++
             if(hasVideo(dir))break
-            check(uhd && attempts<=MAX_RETRIES){"No video after $attempts attempts"}
+            check((uhd || wide!=null) && attempts<=MAX_RETRIES){"No video after $attempts attempts"}
             dir.listFiles()?.forEach{it.delete()}
             } while(true)
             android.util.Log.i("CueTest","Attempts: $attempts")
@@ -112,6 +117,7 @@ class NativeTest {
             val out=report.mediaInformation!!.streams
             check(out.any{it.codec=="h264" && (!uhd || it.height==1080L)}){report.output.take(500)}
             check(out.any{it.codec=="aac"})
+            if(wide!=null)check(out.any{it.codec=="h264" && it.width==wide.width.toLong() && it.height==wide.height.toLong()})
             if(multi){
                 // Each language has a distinct tone. Count positive zero crossings in one second.
                 val pcm=File(dir,"voice.pcm")

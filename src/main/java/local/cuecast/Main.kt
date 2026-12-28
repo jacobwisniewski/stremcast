@@ -61,6 +61,11 @@ class Main:AppCompatActivity(){
     private var sub:Int?=null
     private var sound:Int?=null
     private var convert=false
+    private var preferredAttempt=0
+    private val softwareEncoder by lazy {
+        android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+            .firstOrNull { it.isEncoder && it.isSoftwareOnly && "video/avc" in it.supportedTypes }?.name
+    }
     private var ready=false
     private var offset=0L
     private var position=0L
@@ -363,7 +368,12 @@ class Main:AppCompatActivity(){
                 key=progressKey(title?.let{"$it/$durationMs"}?:intent.dataString.orEmpty())
                 position=resumePoint((intent.extras?.get("position") as? Number)?.toLong()?:prefs.getLong(key,0),durationMs)
                 handler.post(monitor)
-                convert=video.codec!="h264" || (video.height?:0)>1080 || (video.width?:0)>1920
+                val pixelFormat=video.allProperties.optString("pix_fmt")
+                val rate=video.averageFrameRate.orEmpty().split("/").mapNotNull{it.toDoubleOrNull()}
+                val fps=if(rate.size==2 && rate[1]>0)rate[0]/rate[1] else 0.0
+                convert=video.codec!="h264" || (video.height?:0)>1080 || (video.width?:0)>1920 ||
+                    (pixelFormat.isNotEmpty() && pixelFormat !in setOf("yuv420p","yuvj420p")) ||
+                    video.allProperties.optInt("level")>41 || fps>if((video.height?:0)>720)30.1 else 60.1
                 val tracks=streams.filter{it.type=="subtitle"}.map{it.track()}
                 val captions=getSystemService(android.view.accessibility.CaptioningManager::class.java)
                 val preferred=runCatching{(captions.locale?:java.util.Locale.getDefault()).isO3Language}.getOrDefault("eng")
@@ -430,7 +440,7 @@ class Main:AppCompatActivity(){
         thread { old?.stop();old?.dir?.deleteRecursively() }
         stopService(Intent(this,Relay::class.java))
     }
-    private fun play(at:Long,attempt:Int=0){
+    private fun play(at:Long,attempt:Int=preferredAttempt){
         if(ready && ownsMedia())client?.pause()
         val remote=client
         val host=session?.castDevice?.ipAddress
@@ -462,13 +472,25 @@ class Main:AppCompatActivity(){
     private fun stream(relay:Server,address:String,remote:com.google.android.gms.cast.framework.media.RemoteMediaClient,at:Long,attempt:Int){
         val dir=relay.dir
         startForegroundService(Intent(this,Relay::class.java))
-        status.text=if(attempt==0)"Preparing video…" else "Retrying video conversion ($attempt/$MAX_RETRIES)…"
-        job=FFmpegKit.executeWithArgumentsAsync(command(url,dir,sub,sound,convert,at)){ result->
+        val plan=outputPlan(convert)
+        val output=plan[attempt]
+        val encoder=if(output==Output.SD)softwareEncoder else null
+        status.text=if(output==null)"Preparing video…" else "Converting to ${output.height}p H.264…"
+        fun fallback(reason:String){
+            if(server!==relay || isDestroyed || isFinishing)return
+            val restart=if(ready)current() else at
+            if(attempt<plan.lastIndex){
+                play(restart,attempt+1)
+            }else{
+                cleanup()
+                preferredAttempt=0
+                status.text="$reason at 480p. Reopen the stream in Stremio to refresh the link."
+            }
+        }
+        val args=command(url,dir,sub,sound,output!=null,at,output?:Output.FULL,encoder)
+        job=FFmpegKit.executeWithArgumentsAsync(args){ result->
             runOnUiThread {
-                if(server===relay && !ReturnCode.isSuccess(result.returnCode)){
-                    status.text="Stream conversion failed. Try a 1080p H.264 source."
-                    cleanup()
-                }
+                if(!ReturnCode.isSuccess(result.returnCode))fallback("Conversion failed")
             }
         }
         thread {
@@ -476,20 +498,16 @@ class Main:AppCompatActivity(){
             while(!File(dir,"stream.m3u8").exists() || (relay.captions && !File(dir,"stream_vtt.m3u8").exists())){
                 if(!dir.exists())return@thread
                 if(SystemClock.elapsedRealtime()-started>60000){
-                    runOnUiThread { if(server===relay){status.text="Stream timed out. Tap Cast to retry.";cleanup()} }
+                    runOnUiThread { fallback("Stream timed out") }
                     return@thread
                 }
                 Thread.sleep(200)
             }
-            val usable=!convert || hasVideo(dir)
+            val usable=runCatching{hasVideo(dir)}.getOrDefault(false)
             runOnUiThread {
                 if(server!==relay)return@runOnUiThread
                 if(!usable){
-                    if(attempt<MAX_RETRIES)play(at,attempt+1)
-                    else {
-                        cleanup()
-                        status.text="The encoder produced no usable video. Select a 1080p H.264 stream."
-                    }
+                    fallback("No video frames")
                     return@runOnUiThread
                 }
                 val info=MediaInfo.Builder("http://$address:${relay.listeningPort}${relay.path}master.m3u8")
@@ -498,7 +516,12 @@ class Main:AppCompatActivity(){
                     if(server===relay){
                         ready=it.status.isSuccess
                         status.text=if(ready)"Connected to TV" else "TV rejected stream (${it.status.statusCode})"
-                        if(!ready)cleanup() else remote.setTextTrackStyle(style())
+                        if(!ready) {
+                            if(it.status.statusCode==2100)fallback("TV rejected video") else cleanup()
+                        }else{
+                            preferredAttempt=attempt
+                            remote.setTextTrackStyle(style())
+                        }
                     }
                 }
             }

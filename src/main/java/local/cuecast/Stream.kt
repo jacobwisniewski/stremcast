@@ -4,10 +4,25 @@ import fi.iki.elonen.NanoHTTPD
 import java.io.File
 import java.util.UUID
 
-fun command(url:String, dir:File, sub:Int?, audio:Int?, convert:Boolean, start:Long):Array<String> {
+enum class Output(val width:Int,val height:Int,val bitrate:String){
+    FULL(1920,1080,"5M"), HD(1280,720,"3M"), SD(848,480,"1500k")
+}
+
+fun outputPlan(convert:Boolean):List<Output?> =
+    if(convert)Output.entries else listOf(null)+Output.entries
+
+fun command(url:String, dir:File, sub:Int?, audio:Int?, convert:Boolean, start:Long,
+            output:Output=Output.FULL,encoder:String?=null):Array<String> {
     val args=mutableListOf("-nostdin","-loglevel","error","-protocol_whitelist","http,https,tls,tcp","-ss", (start/1000.0).toString(),"-re","-i",url,"-map","0:v:0","-map",audio?.let{"0:$it"}?:"0:a:0?")
     if(sub!=null) args+=listOf("-map","0:$sub","-c:s","webvtt")
-    if(convert) args+=listOf("-vf","scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p","-c:v","h264_mediacodec","-b:v","5M","-g","60","-r","30")
+    if(convert) {
+        val size="${output.width}:${output.height}"
+        // Give MediaCodec a standard frame while preserving the picture's aspect ratio.
+        val filter="scale=$size:force_original_aspect_ratio=decrease:force_divisible_by=2,"+
+            "pad=$size:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+        args+=listOf("-vf",filter,"-c:v","h264_mediacodec","-b:v",output.bitrate,"-g","60","-r","30")
+        if(encoder!=null)args+=listOf("-codec_name",encoder)
+    }
     else args+=listOf("-c:v","copy")
     args+=listOf("-c:a","aac","-ac","2","-f","hls","-hls_time","4","-hls_playlist_type","event","-hls_flags","temp_file",File(dir,"stream.m3u8").path)
     return args.toTypedArray()
